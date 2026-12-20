@@ -24,7 +24,7 @@ from backend.services.chat_uploads import MAX_UPLOAD_BYTES, checked_path, upload
 from backend.services.runtime_policy import resolve
 
 CLARIFICATION_LIMIT = 3
-TURN_LIMIT_SECONDS = 180
+TURN_LIMIT_SECONDS = 300
 NEW = {"state": "NEW", "model_id": None}
 _workers = ThreadPoolExecutor(max_workers=12, thread_name_prefix="primary-assistant")
 _slots = BoundedSemaphore(32)
@@ -255,10 +255,11 @@ def submit(db, room, identity, request, *, digest=None, answers=None, api_scope=
                  "request_id": identity, "request_digest": digest, "in_reply_to": source["id"]}
         messages.append(reply)
         configured = resolve(db)[0]
+        turn_limit = configured.get("assistant_turn_seconds", TURN_LIMIT_SECONDS)
         model = state.get("model_id")
         active = {"id": reply["id"], "phase": "queued", "preview": "", "model_id": model, "sequence": 0,
                   "previous_state": state["state"],
-                  "expires": (now() + timedelta(seconds=min(configured["run_seconds"], TURN_LIMIT_SECONDS))).isoformat()}
+                  "expires": (now() + timedelta(seconds=min(configured["run_seconds"], turn_limit))).isoformat()}
         if api_scope:
             active["api_scope"] = api_scope
         new_state = {**state, "state": "EXECUTING", "active": active,

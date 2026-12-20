@@ -404,7 +404,7 @@ class RunService:
             except ValueError:
                 pass
         # Prior releases saved only the V2 timeout. Chat used a fixed limit.
-        timeout = (300 if run.invocation_source == "user_chat" else
+        timeout = (900 if run.invocation_source == "user_chat" else
                    metadata.get("_runtime_timeout_seconds") if run.invocation_source == "public_api_v2" else None)
         if (isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
                 and 0 < timeout <= 86_400):
