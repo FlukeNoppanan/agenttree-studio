@@ -1596,9 +1596,10 @@ def run_multistage_generation(
             stage2_system = (
                 "You are Stage 2 (Agent Definition) of AgentTree's Multi-Stage Team Architect. "
                 "Return ONLY valid JSON matching Stage2AgentBatchOutput for the exact keys in agents_to_define. "
-                "Each agent needs concise system instructions, concrete review responsibility, domain-accurate lowercase "
-                "ASCII capability IDs matching ONLY the brief's actual domain (format: '<domain-specific-action-slug>'; "
-                "derive every capability slug directly from this brief's objective and role—never copy unrelated example "
+                "Each agent needs concise system instructions, concrete review responsibility, domain-accurate "
+                "English ASCII lowercase kebab-case capability IDs matching ONLY the brief's actual domain "
+                "(strictly verb-noun English ASCII kebab-case such as 'analyze-data' or 'verify-records'; "
+                "NEVER use Thai or any non-ASCII characters in capabilities, and never copy unrelated example "
                 "domains), input_contract, output_contract, and model_requirement. "
                 "Coordination, planning, drafting, coding as text, and review do NOT require Tools. "
                 "Set tool_need to null unless the brief explicitly calls for an external operation. Use an exact brief_excerpt when required. "
@@ -1785,7 +1786,14 @@ def run_multistage_generation(
                         )
                     except (ValidationError, ValueError, DecisionOutputError) as err:
                         batch_retries += 1
-                        batch_feedback = f"Fix Agent Definition error for {current_batch_keys}: {str(err)[:280]}"
+                        err_text = str(err)
+                        ascii_hint = (
+                            " Translate every capability ID into English ASCII lowercase kebab-case "
+                            "(verb-noun such as 'analyze-data' or 'verify-records'); NEVER output Thai or non-ASCII characters in capabilities."
+                            if "ASCII" in err_text or "non-ASCII" in err_text
+                            else ""
+                        )
+                        batch_feedback = f"Fix Agent Definition error for {current_batch_keys}: {err_text[:280]}{ascii_hint}"
                         _update_stage(
                             "agent_definition", "retrying",
                             summary=f"Retrying Agent Definition for {current_batch_keys} ({batch_retries}/{repairs_limit})...",

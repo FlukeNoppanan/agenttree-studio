@@ -51,6 +51,27 @@ def test_stage2_prompt_contains_no_network_design_example():
     runner_src = (STUDIO_ROOT / "backend/services/architect_multistage_runner.py").read_text(encoding="utf-8")
     assert "'network-design'" not in runner_src
     assert '"network-design"' not in runner_src
+    assert "English ASCII lowercase kebab-case" in runner_src
+    assert "NEVER use Thai or any non-ASCII characters in capabilities" in runner_src
+
+
+def test_validate_agent_contract_rejects_thai_non_ascii_capabilities_with_kebab_case_feedback():
+    brief = "วางแผนเปิดตัวสินค้าใหม่ แบ่งเป็นแผนกวิจัยตลาดและแผนกการตลาด"
+    thai_cap_contract = Stage2AgentContract(
+        key="mgr_market",
+        instructions="Coordinate marketing plan and promotional content.",
+        review="Verify campaign messaging aligns with product launch goals.",
+        capabilities=["วางแผนการตลาด", "สร้างเนื้อหาโปรโมต"],
+        model_requirement="medium",
+    )
+    errors = validate_agent_contract(
+        thai_cap_contract,
+        allowed_tool_ids=set(),
+        normalized_brief=brief,
+    )
+    assert len(errors) == 2
+    assert all("non-ASCII" in err and "ASCII lowercase kebab-case" in err for err in errors)
+    assert any("วางแผนการตลาด" in err for err in errors)
 
 
 def test_validate_agent_contract_rejects_off_domain_network_design_for_invoice_brief():

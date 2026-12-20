@@ -1451,10 +1451,20 @@ def validate_agent_contract(
     """Validate one Stage 2 Agent Contract before saving to checkpoint."""
     errors: list[str] = []
     for cap in contract.capabilities:
+        if any(ord(ch) > 127 for ch in cap):
+            errors.append(
+                f"Agent '{contract.key}' has non-ASCII capability '{cap}'. "
+                "Translate it into English ASCII lowercase kebab-case (e.g. 'analyze-data', 'verify-records'); "
+                "never use Thai or non-ASCII characters in capabilities."
+            )
+            continue
         try:
             normalize_capability(cap)
         except ValueError:
-            errors.append(f"Agent '{contract.key}' has invalid capability '{cap}'. Use ASCII letters/digits.")
+            errors.append(
+                f"Agent '{contract.key}' has invalid capability '{cap}'. "
+                "Use English ASCII lowercase kebab-case (e.g. 'analyze-data', 'verify-records')."
+            )
     for bad_cap in off_domain_capabilities(contract.capabilities, normalized_brief):
         errors.append(
             f"Agent '{contract.key}' has off-domain boilerplate capability '{bad_cap}' unrelated to the brief. "
