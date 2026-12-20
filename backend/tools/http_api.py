@@ -186,7 +186,8 @@ class HTTPAPITool(BaseTool):
                 },
             )
         except (httpx.TimeoutException, httpx.RequestError):
-            return ToolResult(tool_id=self.id, success=False, error="HTTP Tool request failed")
+            return ToolResult(tool_id=self.id, success=False, error="HTTP Tool request failed",
+                              metadata={"outcome_unknown": True})
         except (TypeError, ValueError):
             raise
         except Exception:

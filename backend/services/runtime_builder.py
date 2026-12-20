@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
+import json
+from types import SimpleNamespace
 
 from agenttree import AgentTree, ManagerAgent, RootAgent, SpecialistAgent
 from agenttree.config import AgentTreeConfig
@@ -18,6 +20,8 @@ from agenttree.core import (
     ProviderTaskTriage,
 )
 from agenttree.models import ReviewResult, Subtask, Task, TriageResult
+from agenttree.core.manager_output import ProviderManagerSynthesizer
+from agenttree.core.model_recovery import CallBudget, Candidate, RecoveryPolicy
 from agenttree.orchestration import SpecialistExecution
 from agenttree.providers import BaseProvider
 from agenttree.tools import ToolBindingRegistry, ToolExecutor, ToolRegistry
@@ -26,16 +30,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from backend.models.provider import ProviderConnection, ProviderModel
-from backend.services.model_capabilities import supports_agent_role
+from backend.services.model_capabilities import RESERVED_TEST_MODELS, model_disallows_tools, supports_agent_role
 from backend.models.tool import ToolConnection
 from backend.models.tree import AgentConfig, Tree, TreeVersion
 from backend.repositories.protocols import TreeRepository
 from backend.repositories.sqlalchemy import SQLAlchemyTreeRepository
+from backend.services.runtime_policy import model_policy, resolve as resolve_policy, use_policy
 from backend.providers.generation import create_generation_provider
 from backend.services.errors import ResourceNotFoundError, RunRequestError
 from backend.services.secret_service import SecretService
 from backend.services.tree_contracts import invalid_manager_peers
+from backend.schemas.tool_loop import ToolLoopSettings
 from backend.tools.factory import BuiltTools, ToolAdapterFactory
+from backend.services.runtime_policy import model_policy, resolve as resolve_policy, use_policy
 from backend.providers.generation import provider_supports_tool_calling
 
 
@@ -67,6 +74,13 @@ class RuntimeBundle:
     tool_executor: ToolExecutor
     mcp_clients: tuple[BaseMCPClient, ...] = ()
 
+    def close(self) -> None:
+        for client in self.mcp_clients:
+            try:
+                client.close()
+            except Exception:
+                pass
+
 
 class _ManagerDecomposer(BaseTaskDecomposer):
     def __init__(self, strategies: dict[str, ProviderTaskDecomposer]) -> None:
@@ -84,6 +98,9 @@ class _ManagerDecomposer(BaseTaskDecomposer):
         return self._strategies[manager.id].decompose_with_capabilities(
             task, manager, triage, available_capabilities,
         )
+
+    def decompose_with_candidates(self, task, manager, triage, available_capabilities, candidates):
+        return self._strategies[manager.id].decompose_with_candidates(task, manager, triage, available_capabilities, candidates)
 
 
 class _ManagerReviewer(BaseManagerReviewer):
@@ -164,6 +181,7 @@ class RuntimeBuilder:
             issue("TREE_INVALID", "Tree must have at least one Manager")
         root_id = roots[0].id if len(roots) == 1 else None
         manager_ids = {item.id for item in managers}
+        tool_agents = {assignment.agent_config_id for assignment in version.tool_assignments}
         for agent in agents:
             if not agent.name.strip() or not agent.capabilities_json:
                 issue("TREE_INVALID", "Every Agent needs a name and at least one capability", agent.id)
@@ -173,10 +191,12 @@ class RuntimeBuilder:
                 issue("TREE_INVALID", "Every Manager must belong to the Root Agent", agent.id)
             elif agent.agent_type == "specialist" and agent.parent_agent_id not in manager_ids:
                 issue("TREE_INVALID", "Every Specialist must belong to a Manager", agent.id)
-            self._validate_provider(agent, issue)
+            self._validate_provider(agent, issue, requires_tools=(
+                agent.id in tool_agents and not self._custom_provider_factory))
         for manager in managers:
             if not any(item.parent_agent_id == manager.id for item in specialists):
                 issue("TREE_INVALID", "Every Manager needs at least one Specialist", manager.id)
+        policy, sources, _ = resolve_policy(self._database)
         configs = {item.id: item for item in agents}
         for assignment in version.tool_assignments:
             agent = configs.get(assignment.agent_config_id)
@@ -192,18 +212,11 @@ class RuntimeBuilder:
                 item.get("selected") is True for item in (tool.discovered_tools_json or [])
             ):
                 issue("TOOL_BINDING_ERROR", "Assigned MCP connection has no selected Tools", agent.id)
-            if agent is not None and agent.provider_connection_id and not self._custom_provider_factory:
-                provider_connection = self._database.get(ProviderConnection, agent.provider_connection_id)
-                if (provider_connection is not None
-                        and not provider_supports_tool_calling(provider_connection.provider_type)):
-                    issue("PROVIDER_TOOL_INCOMPATIBLE",
-                          f"{agent.name or 'Agent'} uses a Tool that is not supported by the selected provider.",
-                          agent.id)
         for manager_id in invalid_manager_peers(agents):
             issue("TREE_INVALID", "Manager collaboration peers must reference other Managers in this Tree version", manager_id)
         return RuntimeValidationResult(valid=not errors, errors=tuple(errors))
 
-    def _validate_provider(self, agent: AgentConfig, issue) -> None:
+    def _validate_provider(self, agent: AgentConfig, issue, *, requires_tools: bool) -> None:
         if not agent.provider_connection_id:
             issue("PROVIDER_NOT_FOUND", "Agent provider connection is missing", agent.id)
             return
@@ -220,6 +233,9 @@ class RuntimeBuilder:
         if not agent.model_id:
             issue("MODEL_NOT_AVAILABLE", "Agent model is missing", agent.id)
             return
+        if agent.model_id in RESERVED_TEST_MODELS:
+            issue("MODEL_NOT_AVAILABLE", "The historical QA model is quarantined. Select a qualified model.", agent.id)
+            return
         model = self._database.scalar(select(ProviderModel).where(
             ProviderModel.provider_connection_id == connection.id,
             ProviderModel.model_id == agent.model_id,
@@ -231,6 +247,11 @@ class RuntimeBuilder:
             issue("MODEL_NOT_AVAILABLE", "Agent model is not available", agent.id)
         elif not supports_agent_role(model, agent.agent_type):
             issue("MODEL_ROLE_NOT_QUALIFIED", "Agent model has not passed the required role checks", agent.id)
+        if requires_tools and (not provider_supports_tool_calling(connection.provider_type)
+                               or model is not None and model_disallows_tools(model)):
+            issue("PROVIDER_TOOL_INCOMPATIBLE",
+                  f"{agent.name or 'Agent'} uses a Tool that is not supported by the selected provider or model.",
+                  agent.id)
 
     def build(self, tree_id: str, tree_version_id: str | None = None) -> RuntimeBundle:
         tree = self.get_tree(tree_id)
@@ -247,6 +268,7 @@ class RuntimeBuilder:
         if not validation.valid:
             first = validation.errors[0]
             raise RunRequestError(first.code, first.message)
+        policy, sources, _ = resolve_policy(self._database)
         configs = {item.id: item for item in version.agents}
         root_config = next(item for item in configs.values() if item.agent_type == "root")
         manager_configs = [item for item in configs.values() if item.agent_type == "manager"]
@@ -280,7 +302,8 @@ class RuntimeBuilder:
             digest = sha256(config.model_id.encode("utf-8")).hexdigest()[:12]
             runtime_name = f"studio-{connection.id}-{digest}"
             try:
-                provider = self._provider_factory(connection, config.model_id, credential, runtime_name)
+                with use_policy(model_policy(self._database, connection.id, config.model_id)):
+                    provider = self._provider_factory(connection, config.model_id, credential, runtime_name)
             except RunRequestError:
                 raise
             except Exception as exc:
@@ -305,6 +328,65 @@ class RuntimeBuilder:
             config.id: resolve(config)
             for config in (root_config, *manager_configs, *specialist_configs)
         }
+        recovery_run = CallBudget(policy["failover_run_calls"])
+        tool_agents = {assignment.agent_config_id for assignment in version.tool_assignments}
+        role_strategies = {"root": frozenset({"root_planning", "triage", "final_review"}),
+                           "manager": frozenset({"decomposition", "manager_review", "manager_synthesis"})}
+        connection_catalogues = {}
+        tree_recovery_disabled = (root_config.settings_json or {}).get("tree_fallback_disabled") is True
+        for config in (root_config, *manager_configs):
+            provider = resolved_providers[config.id]
+            configured = model_policy(self._database, config.provider_connection_id, config.model_id)
+            mode = configured["failover_mode"]
+            agent_settings = config.settings_json or {}
+            if tree_recovery_disabled or agent_settings.get("fallback_policy") == "off":
+                mode = 0
+            ordered = agent_settings.get("fallback_policy") == "ordered"
+            ordered_ids = agent_settings.get("fallback_models") or []
+            connection_id = config.provider_connection_id
+            strategies = role_strategies[config.agent_type]
+            candidates = []
+            if mode and config.id not in tool_agents:
+                if connection_id not in connection_catalogues:
+                    connection_catalogues[connection_id] = list(self._database.scalars(select(ProviderModel).where(
+                        ProviderModel.provider_connection_id == connection_id, ProviderModel.is_available.is_(True),
+                        ProviderModel.generation_candidate.is_(True))))
+                alternatives = []
+                for item in connection_catalogues[connection_id]:
+                    if item.model_id == config.model_id or not supports_agent_role(item, config.agent_type):
+                        continue
+                    if ordered and item.model_id not in ordered_ids:
+                        continue
+                    meta = json.loads(item.metadata_json or "{}")
+                    if meta.get("qualification_attempt", {}).get("status") == "pending":
+                        continue
+                    alternative = model_policy(self._database, connection_id, item.model_id)
+                    if not alternative["failover_mode"]:
+                        continue
+                    caps = (alternative.get("_model_metadata") or {}).get("effective", {})
+                    alternatives.append((item, caps, bool(alternative["failover_independent_quota"])))
+                if mode == 4:
+                    # Same-connection price can vary by model. Without verified
+                    # pricing, continue within the original model only.
+                    alternatives.clear()
+                if ordered:
+                    alternatives.sort(key=lambda entry: ordered_ids.index(entry[0].model_id))
+                elif mode == 2:
+                    alternatives.sort(key=lambda entry: (-entry[1].get("context", entry[1].get("input_limit", 0)), entry[0].model_id))
+                else:
+                    alternatives.sort(key=lambda entry: (entry[0].qualification_status != "qualified", entry[0].model_id))
+                for item, _, independent_quota in alternatives[:8]:
+                    adapter = resolve(SimpleNamespace(provider_connection_id=connection_id, model_id=item.model_id))
+                    if provider.capabilities.structured_output is True and adapter.capabilities.structured_output is not True:
+                        continue
+                    candidates.append(Candidate(adapter, item.model_id, connection_id, strategies, independent_quota))
+            if not hasattr(provider, "decision_recovery"):
+                provider.decision_recovery = {}
+            provider.decision_recovery[config.id] = RecoveryPolicy(
+                Candidate(provider, config.model_id, connection_id, strategies), tuple(candidates), recovery_run,
+                attempts=configured["failover_attempts"], switches=configured["failover_switches"], mode=mode,
+                threshold=configured["circuit_threshold"], cooldown=configured["circuit_cooldown"],
+            )
         for assignment in version.tool_assignments:
             agent = configs.get(assignment.agent_config_id)
             provider = resolved_providers.get(agent.id) if agent is not None else None
@@ -326,7 +408,8 @@ class RuntimeBuilder:
             tool_registry=tool_registry,
             tool_bindings=tool_bindings,
             root_synthesizer=ProviderRootSynthesizer(root_provider),
-            config=self._core_config(root_config),
+            manager_synthesizer=ProviderManagerSynthesizer(root_provider),
+            config=self._core_config(root_config, policy, sources),
         )
         for manager in managers.values():
             runtime.register_manager(manager)
@@ -353,10 +436,10 @@ class RuntimeBuilder:
                     if not built.tools:
                         raise ValueError("Assigned Tool produced no executable Tools")
                     for client in built.mcp_clients:
+                        mcp_clients.append(client)
                         client.connect()
                     built_connections[connection.id] = built
                     secrets.extend(built.sensitive_values)
-                    mcp_clients.extend(built.mcp_clients)
                     for executable in built.tools:
                         runtime.register_tool(executable)
                 assigned_agent = {root.id: root, **managers, **specialists}[assignment.agent_config_id]
@@ -391,8 +474,26 @@ class RuntimeBuilder:
 
     @staticmethod
     def _agent_kwargs(config: AgentConfig) -> dict:
+        from backend.services.skills import normalize_skills, render_skills_context
         instruction = (config.system_instruction or "").strip()
         description = instruction or config.description
+        settings = config.settings_json or {}
+        skills = normalize_skills(settings.get("skills"))
+        skill_budget = settings.get("skills_budget_chars")
+        budget = skill_budget if isinstance(skill_budget, int) and not isinstance(skill_budget, bool) and 100 <= skill_budget <= 4000 else 2000
+        skills_text, skills_meta = render_skills_context(skills, budget_chars=budget)
+        if skills_text:
+            description = f"{description}\n\n{skills_text}" if description else skills_text
+        policy = {}
+        if config.agent_type == "specialist":
+            normalized = ToolLoopSettings.from_mapping(settings)
+            policy = {
+                # Missing opt-in keeps pre-stabilization assigned-tool behavior.
+                "enabled": settings.get("autonomous_tool_use", True),
+                "max_rounds": normalized.max_iterations,
+                "max_calls": normalized.max_tool_calls,
+                "timeout_seconds": normalized.timeout_seconds,
+            }
         return {
             "id": config.id,
             "name": config.name,
@@ -401,24 +502,31 @@ class RuntimeBuilder:
             "metadata": {
                 "studio_description": config.description,
                 "system_instruction": config.system_instruction,
-                "settings": config.settings_json or {},
+                "settings": settings,
+                "skills": skills_meta,
+                "tool_policy": policy,
             },
         }
 
     @staticmethod
-    def _core_config(root: AgentConfig) -> AgentTreeConfig:
+    def _core_config(root: AgentConfig, policy=None, sources=None) -> AgentTreeConfig:
         settings = root.settings_json or {}
+        policy = policy or {"manager_revisions": 2, "root_revisions": 1, "tool_seconds": 5, "tool_calls": 8, "agent_seconds": 900}
+        def review_budget(key, tree_key):
+            value = RuntimeBuilder._nonnegative_int(settings.get(tree_key), policy[key])
+            return min(value, policy[key]) if sources and sources[key] != "default" else value
+
         return AgentTreeConfig(
+            routing_policy=settings.get("routing_policy", "minimal"),
             manager_match_all=bool(settings.get("manager_match_all", False)),
             specialist_match_all=bool(settings.get("specialist_match_all", False)),
-            max_manager_revisions=RuntimeBuilder._nonnegative_int(
-                settings.get("max_manager_revisions"), 2,
-            ),
-            max_final_revisions=RuntimeBuilder._nonnegative_int(
-                settings.get("max_final_revisions"), 1,
-            ),
+            max_manager_revisions=review_budget("manager_revisions", "max_manager_revisions"),
+            max_final_revisions=review_budget("root_revisions", "max_final_revisions"),
             max_tool_rounds=RuntimeBuilder._positive_int(settings.get("max_tool_rounds"), 3),
-            max_tool_calls=RuntimeBuilder._positive_int(settings.get("max_tool_calls"), 8),
+            decision_repairs=policy.get("decision_repairs", 1),
+            agent_turn_timeout=policy["agent_seconds"],
+            tool_timeout=policy["tool_seconds"],
+            max_tool_calls=review_budget("tool_calls", "max_tool_calls"),
             max_collaboration_messages_per_manager=RuntimeBuilder._positive_int(
                 settings.get("max_collaboration_messages_per_manager"), 4,
             ),

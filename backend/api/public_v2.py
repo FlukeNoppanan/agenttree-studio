@@ -52,7 +52,8 @@ def public_user(request: Request, database: Session) -> User:
 
 def authorized_run(database: Session, user: User, run_id: str) -> Run:
     run = database.get(Run, run_id)
-    if run is None or not AuthService(database).can_use_tree(user, run.tree_id):
+    if (run is None or not AuthService.can_view_conversation_run(user.id, run)
+            or not AuthService(database).can_use_tree(user, run.tree_id)):
         raise PublicAPIError(404, "run_not_found", "The requested Run is not available.")
     return run
 
@@ -61,8 +62,8 @@ def api_status(status: str) -> str:
     return "queued" if status == "pending" else status
 
 
-def links(run_id: str) -> RunLinks:
-    base = f"/api/v2/runs/{run_id}"
+def links(run_id: str, *, prefix: str = "/api/v2/runs") -> RunLinks:
+    base = f"{prefix}/{run_id}"
     return RunLinks(self=base, events=f"{base}/events", stream=f"{base}/stream",
                     result=f"{base}/result", artifacts=f"{base}/artifacts",
                     cancel=f"{base}/cancel")
@@ -86,7 +87,7 @@ def latest_sequence(database: Session, run_id: str) -> int:
     )) or 0
 
 
-def run_read(database: Session, run: Run) -> RunState:
+def run_read(database: Session, run: Run, *, link_prefix: str = "/api/v2/runs") -> RunState:
     output = run.output_json or {}
     return RunState(
         run_id=run.id, tree_id=run.tree_id, tree_version_id=run.tree_version_id,
@@ -106,7 +107,9 @@ def run_read(database: Session, run: Run) -> RunState:
         )) or 0,
         latest_event_sequence=latest_sequence(database, run.id),
         final_output=output.get("value") if run.status in TERMINAL else None,
-        links=links(run.id),
+        partial_output=output.get("partial_output") if run.final_status == "partial" and run.status == "failed" else None,
+        partial_delivery=output.get("partial_delivery") if run.final_status == "partial" and run.status == "failed" else None,
+        links=links(run.id, prefix=link_prefix),
     )
 
 
@@ -164,7 +167,8 @@ def submit_run(payload: RunSubmitRequest, request: Request,
             tree.id, InvocationRequest(input={"input": payload.input},
                                        metadata=payload.metadata.model_dump(),
                                        execution_mode=payload.execution_mode),
-            invocation_source="public_api_v2", submitted_by_user_id=user.id,
+            invocation_source="public_api_v2", timeout_seconds=payload.timeout_seconds,
+            submitted_by_user_id=user.id,
             submitted_by_token_id=token_id,
         )
         if key_hash:
@@ -202,12 +206,16 @@ def get_result(run_id: str, request: Request, database: Session = Depends(get_db
     run = authorized_run(database, public_user(request, database), run_id)
     if run.status not in TERMINAL:
         raise PublicAPIError(409, "run_not_terminal", "The Run has not reached a terminal state.")
-    artifacts = list(database.scalars(select(RunArtifact).where(
-        RunArtifact.run_id == run.id,
-    ).order_by(RunArtifact.created_at, RunArtifact.id)))
+    artifacts_query = select(RunArtifact).where(RunArtifact.run_id == run.id)
+    partial = run.status == "failed" and run.final_status == "partial"
+    if partial:
+        artifacts_query = artifacts_query.where(RunArtifact.is_final.is_(True))
+    artifacts = list(database.scalars(artifacts_query.order_by(RunArtifact.created_at, RunArtifact.id)))
+    output = run.output_json or {}
     return RunResult(execution_mode=(run.metadata_json or {}).get("execution_mode", "fast"),
                      run_id=run.id, status=api_status(run.status),
-                     final_output=(run.output_json or {}).get("value"),
+                     final_output=output.get("value"), partial_output=output.get("partial_output") if partial else None,
+                     partial_delivery=output.get("partial_delivery") if partial else None,
                      final_status=run.final_status, usage=run.usage_json,
                      metrics=run.metrics_json,
                      artifacts=[artifact_read(item) for item in artifacts])
@@ -235,7 +243,7 @@ def get_events(run_id: str, request: Request, after: int = Query(default=0, ge=0
 def _sse_type(event_type: str) -> str:
     if event_type == "artifact.committed":
         return "artifact.committed"
-    if event_type == "output.final.available":
+    if event_type in {"output.final.available", "output.partial.available"}:
         return event_type
     return {
         "execution.queued": "run.status",
@@ -277,16 +285,11 @@ def _stream(factory: sessionmaker, run_id: str, cursor: int,
                             deltas.put_nowait(delta)
                         except Full:
                             pass
-                with factory() as db:
-                    run = db.get(Run, run_id)
-                    if run is None or run.status in TERMINAL:
-                        return
             except KeyError:
-                with factory() as db:
-                    run = db.get(Run, run_id)
-                    if run is None or run.status in TERMINAL:
-                        return
-                stop.wait(0.05)
+                # Core may not have admitted the Run yet. The event reader below
+                # owns Studio status and closes this pump on terminal state.
+                pass
+            stop.wait(0.05)
 
     output_thread = Thread(target=pump, daemon=True, name=f"studio-sse-{run_id[:8]}")
     output_thread.start()
@@ -363,6 +366,17 @@ async def _async_stream(factory: sessionmaker, run_id: str, cursor: int,
             await anyio.to_thread.run_sync(iterator.close)
 
 
+def stream_cursor(after: int | None, last_event_id: str | None) -> int:
+    header_cursor = 0
+    if last_event_id:
+        if not last_event_id.isascii() or not last_event_id.isdecimal() or len(last_event_id) > 19:
+            raise PublicAPIError(422, "invalid_cursor", "Last-Event-ID must be a durable sequence.")
+        header_cursor = int(last_event_id)
+        if header_cursor > 2**63 - 1:
+            raise PublicAPIError(422, "invalid_cursor", "Last-Event-ID must be a durable sequence.")
+    return after if after is not None else header_cursor
+
+
 @router.get("/runs/{run_id}/stream", dependencies=[Depends(bearer_docs)],
             response_class=StreamingResponse,
             responses={200: {"content": {"text/event-stream": {}}},
@@ -372,12 +386,7 @@ def stream_run(run_id: str, request: Request,
                last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
                database: Session = Depends(get_db)) -> StreamingResponse:
     authorized_run(database, public_user(request, database), run_id)
-    header_cursor = 0
-    if last_event_id:
-        if not last_event_id.isdigit():
-            raise PublicAPIError(422, "invalid_cursor", "Last-Event-ID must be a durable sequence.")
-        header_cursor = int(last_event_id)
-    cursor = after if after is not None else header_cursor
+    cursor = stream_cursor(after, last_event_id)
     identity = request.state.api_token_id
     if not acquire_sse(identity, limit=4):
         raise PublicAPIError(429, "rate_limited", "Too many concurrent SSE connections.")

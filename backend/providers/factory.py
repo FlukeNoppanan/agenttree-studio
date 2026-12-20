@@ -1,6 +1,7 @@
 """Create Studio discovery adapters from persisted provider settings."""
 
 import httpx
+from agenttree.providers import CerebrasProvider, GroqProvider, OpenRouterProvider
 
 from backend.providers.base import ProviderAdapter
 from backend.providers.gemini import GeminiAdapter
@@ -19,9 +20,9 @@ def create_provider_adapter(
     if provider_type == "gemini":
         return GeminiAdapter(client=client)
     compatible_urls = {
-        "groq": "https://api.groq.com/openai/v1",
-        "openrouter": "https://openrouter.ai/api/v1",
-        "cerebras": "https://api.cerebras.ai/v1",
+        "groq": GroqProvider.DEFAULT_BASE_URL,
+        "openrouter": OpenRouterProvider.DEFAULT_BASE_URL,
+        "cerebras": CerebrasProvider.DEFAULT_BASE_URL,
     }
     if provider_type in compatible_urls:
         return OpenAIAdapter(base_url=base_url or compatible_urls[provider_type], client=client)

@@ -25,6 +25,17 @@ class SecretCreate(BaseModel):
         return value
 
 
+class SecretReplacement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    value: str = Field(min_length=1, max_length=20_000)
+    expected_updated_at: datetime
+
+    @field_validator("value")
+    @classmethod
+    def reject_blank(cls, value: str) -> str:
+        return SecretCreate.reject_blank_secret(value)
+
+
 class SecretRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

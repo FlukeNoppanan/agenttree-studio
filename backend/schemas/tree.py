@@ -50,6 +50,16 @@ class AgentDraft(BaseModel):
     @model_validator(mode="after")
     def validate_tool_loop_settings(self) -> "AgentDraft":
         settings = self.settings or {}
+        mode = settings.get("fallback_policy")
+        alternatives = settings.get("fallback_models")
+        if "tree_fallback_disabled" in settings and type(settings["tree_fallback_disabled"]) is not bool:
+            raise ValueError("Tree Model fallback override must be boolean")
+        if mode is not None and mode not in ("inherit", "off", "ordered"):
+            raise ValueError("Invalid Model fallback policy")
+        if alternatives is not None and (not isinstance(alternatives, list) or len(alternatives) > 4
+                or any(not isinstance(item, str) or not 0 < len(item) <= 300 for item in alternatives)
+                or len(set(alternatives)) != len(alternatives)):
+            raise ValueError("Model fallback order must contain up to four distinct Model IDs")
         if self.agent_type == AgentType.SPECIALIST:
             # Retain legacy settings for round-trip compatibility. Core
             # ToolSession now owns model-driven Tool use for every role.
@@ -74,6 +84,9 @@ class ToolAssignmentDraft(BaseModel):
 
 
 class TreeDraftPayload(BaseModel):
+    # Optional for legacy SDK callers; Studio always sends both preconditions.
+    expected_version_id: str | None = Field(default=None, max_length=80)
+    expected_updated_at: datetime | None = None
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=10_000)
     template: str = Field(default="blank", max_length=80)
@@ -112,6 +125,7 @@ class ToolAssignmentRead(ToolAssignmentDraft):
 
 
 class TreeVersionRead(BaseModel):
+    architect_provenance: dict[str, Any] | None = None
     id: str
     tree_id: str
     version_number: int
@@ -125,6 +139,7 @@ class TreeVersionRead(BaseModel):
 
 
 class TreeListRead(BaseModel):
+    model_ids: list[str] = Field(default_factory=list)
     id: str
     name: str
     description: str

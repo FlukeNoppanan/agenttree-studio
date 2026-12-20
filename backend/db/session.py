@@ -11,7 +11,7 @@ from backend.core.config import PROJECT_ROOT, settings
 def create_database_engine(database_url: str) -> Engine:
     """Build a portable engine while retaining SQLite development safeguards."""
     options = {"connect_args": {"check_same_thread": False}} if database_url.startswith("sqlite") else {}
-    database_engine = create_engine(database_url, **options)
+    database_engine = create_engine(database_url, hide_parameters=True, **options)
     if database_engine.dialect.name == "sqlite":
         @event.listens_for(database_engine, "connect")
         def enable_sqlite_foreign_keys(dbapi_connection, _) -> None:

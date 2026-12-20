@@ -53,6 +53,11 @@ class Settings:
         )).resolve()
 
     @property
+    def execution_store_path(self) -> Path:
+        return Path(os.getenv("AGENTTREE_STUDIO_RUNTIME_STORE",
+                              str(self.artifact_store_root.parent / "runtime.sqlite3"))).resolve()
+
+    @property
     def max_artifact_bytes(self) -> int:
         return int(os.getenv("AGENTTREE_STUDIO_MAX_ARTIFACT_BYTES", "10485760"))
 

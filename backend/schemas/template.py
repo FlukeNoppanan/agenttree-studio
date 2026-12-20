@@ -251,6 +251,7 @@ class ToolPackageRead(BaseModel):
     setup_instructions: list[str]
     source_url: str | None = None
     access_scope: list[str] = Field(default_factory=list)
+    one_click: bool = False
 
 
 class ToolPackageSetupRequest(BaseModel):

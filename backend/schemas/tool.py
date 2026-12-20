@@ -11,6 +11,7 @@ class ToolType(str, Enum):
     HTTP_API = "http_api"
     MCP = "mcp"
     ARTIFACT = "artifact"
+    BUILTIN = "builtin"
 
 
 class ToolStatus(str, Enum):

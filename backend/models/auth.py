@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db.base import Base
@@ -15,6 +15,8 @@ class User(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(160), nullable=False)
+    assistant_model_id: Mapped[str | None] = mapped_column(String(36))
+    display_name: Mapped[str | None] = mapped_column(String(120))
     username_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(300), nullable=False)
     is_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -64,6 +66,7 @@ class ApiToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    conversation_scopes: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
 
 class SecurityEvent(Base):

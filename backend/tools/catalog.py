@@ -114,3 +114,25 @@ TOOL_PACKAGES = tuple(p for p in TOOL_PACKAGES if p['id'] != 'filesystem-workspa
                ['Read/create/update/delete knowledge graph records', 'Persistent data belongs to the external MCP server; not AgentTree conversation memory'],
                ['Choose a dedicated external data location. Review which read/write/delete Tools are exposed before assigning them.'], 'data'),
 )
+
+
+# Managed packages have real generators and are installed by the server on demand.
+from backend.tools.managed_packages import PACKAGES, VERSION
+TOOL_PACKAGES += (_mcp_guide(
+    "mcp-sequential-thinking", "Sequential Thinking MCP", "Work through a problem step by step.",
+    "https://github.com/modelcontextprotocol/servers/blob/main/src/sequentialthinking/README.md",
+    ["Structured reasoning tool; no filesystem or account access"], [], "developer"),)
+for package in TOOL_PACKAGES:
+    if package["id"] in PACKAGES:
+        package.update(status=ToolPackageStatus.READY, version=VERSION, one_click=True,
+                       setup_instructions=["Press + Add. Studio installs and connects this package automatically."],
+                       description={
+                           "filesystem-workspace": "Read and write files in Studio's dedicated shared Tool workspace.",
+                           "mcp-memory": "Store and query a persistent knowledge graph on the Studio server.",
+                           "mcp-sequential-thinking": "Organize a complex task into a sequence of reasoning steps.",
+                       }[package["id"]])
+        package["icon"] = "folder" if package["id"] == "filesystem-workspace" else "database" if package["id"] == "mcp-memory" else "activity"
+        if package["id"] == "filesystem-workspace":
+            package["access_scope"] = ["Read/write inside Studio's dedicated shared Tool workspace only"]
+    if package["id"] == "artifact-output":
+        package["one_click"] = True

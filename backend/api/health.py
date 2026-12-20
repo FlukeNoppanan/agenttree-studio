@@ -1,11 +1,12 @@
 """Health and dependency readiness endpoints."""
 
 import platform
+from typing import Literal
 
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -68,3 +69,16 @@ def system_health(database: Session = Depends(get_db)) -> SystemHealthResponse:
         frontend_version="0.1.0",
         runtime=RuntimeInfo(python_version=platform.python_version(), platform=platform.system()),
     )
+
+
+@router.get("/system-health/monitor")
+def system_monitor(request: Request, database: Session = Depends(get_db),
+                   hours: Literal["1", "24", "168", "720"] = "24"):
+    """Admin-only aggregate telemetry. Keep the public health contract unchanged."""
+    from backend.api.auth import current_user
+    from backend.services.system_monitor import operational_report
+
+    infrastructure = system_health(database)
+    return {"infrastructure": infrastructure,
+            "monitor": operational_report(database, current_user(request, database).id, int(hours)) if infrastructure.database.available
+            and infrastructure.migrations.up_to_date and infrastructure.agenttree.available else None}

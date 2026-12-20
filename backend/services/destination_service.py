@@ -168,6 +168,9 @@ class ResultDeliveryService:
         }
         results: list[DeliveryResultRead] = []
         for destination in self._repository.list_for_tree(run.tree_id, enabled_only=True):
+            if ((run.metadata_json or {}).get("_conversation_lifecycle_id")
+                    and destination.destination_type not in {"store_in_studio", "api_response"}):
+                continue
             delivery = ResultDelivery(
                 run_id=run.id, destination_id=destination.id,
                 destination_name=destination.name, destination_type=destination.destination_type,

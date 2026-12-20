@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from backend.db.session import get_db
 from backend.api.auth import current_user
-from backend.schemas.secret import SecretCreate, SecretRead
+from backend.schemas.secret import SecretCreate, SecretRead, SecretReplacement
 from backend.schemas.dependency import ResourceDependencies
 from backend.services.dependency_service import DependencyService
 from backend.services.secret_service import SecretService
@@ -24,6 +24,11 @@ def create_secret(
     database: Session = Depends(get_db),
 ) -> SecretRead:
     return SecretService(database).create(payload)
+
+
+@router.patch("/{secret_id}", response_model=SecretRead)
+def replace_value(secret_id: str, payload: SecretReplacement, database: Session = Depends(get_db)) -> SecretRead:
+    return SecretService(database).replace_value(secret_id, payload)
 
 
 @router.delete("/{secret_id}", status_code=status.HTTP_204_NO_CONTENT)

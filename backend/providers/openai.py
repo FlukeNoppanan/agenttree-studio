@@ -6,6 +6,7 @@ import httpx
 
 from backend.providers.base import DiscoveredModel, ProviderAdapter, ProviderDiscoveryError
 from backend.providers.http import HttpDiscoveryAdapter
+from backend.services.model_presets import token_field
 
 
 class OpenAIAdapter(HttpDiscoveryAdapter, ProviderAdapter):
@@ -33,6 +34,17 @@ class OpenAIAdapter(HttpDiscoveryAdapter, ProviderAdapter):
             for key in ("created", "owned_by", "capabilities", "input_modalities", "output_modalities", "supported_parameters"):
                 if item.get(key) is not None:
                     metadata[key] = item[key]
+            top = item.get("top_provider")
+            top = top if isinstance(top, dict) else {}
+            reported = item.get("limits")
+            reported = reported if isinstance(reported, dict) else {}
+            for key, value in {
+                "reported_context_window": item.get("context_length", item.get("context_window", reported.get("max_context_length", top.get("context_length")))),
+                "reported_input_limit": item.get("max_input_tokens", reported.get("max_input_tokens")),
+                "reported_completion_limit": item.get("max_completion_tokens", reported.get("max_completion_tokens", top.get("max_completion_tokens"))),
+            }.items():
+                if (limit := token_field(value)) is not None:
+                    metadata[key] = limit
             capabilities = item.get("capabilities")
             chat = capabilities.get("chat") if isinstance(capabilities, dict) else None
             outputs = item.get("output_modalities")

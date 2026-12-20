@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from backend.models.tool import ToolConnection
 from backend.services.secret_service import SecretService
+from backend.tools.builtin import BuiltinReferenceTool
 from backend.tools.http_api import HTTPAPITool
 
 
@@ -53,6 +54,14 @@ class ToolAdapterFactory:
             configuration=connection.config_json or {},
             credential=self.credential(connection),
             transport=self._http_transport,
+        )
+
+    def build_builtin(self, connection: ToolConnection) -> BuiltinReferenceTool:
+        return BuiltinReferenceTool(
+            tool_id=connection.id,
+            name=connection.name,
+            description=connection.description,
+            configuration=connection.config_json or {},
         )
 
     def create_mcp_client(self, connection: ToolConnection) -> BaseMCPClient:
@@ -103,6 +112,8 @@ class ToolAdapterFactory:
         sensitive = (credential,) if credential else ()
         if connection.tool_type == "http_api":
             return BuiltTools(tools=(self.build_http(connection),), sensitive_values=sensitive)
+        if connection.tool_type == "builtin":
+            return BuiltTools(tools=(self.build_builtin(connection),))
         if connection.tool_type == "mcp":
             client = self.create_mcp_client(connection)
             selected = [

@@ -18,6 +18,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from backend.models.common import utc_now
+from backend.services.model_capabilities import RESERVED_TEST_MODELS
 from backend.models.provider import ProviderConnection, ProviderModel
 from backend.providers import ProviderAdapter, ProviderDiscoveryError, create_provider_adapter
 from backend.providers.generation import create_generation_provider
@@ -31,8 +32,13 @@ from backend.schemas.provider import (
 )
 from backend.services.errors import ProviderOperationError, ResourceNotFoundError, ServiceError
 from backend.services.provider_service import ProviderService
+from agenttree.core.external_calls import ExternalCallPool
+from backend.services.runtime_policy import model_policy, resolve, use_policy
 from backend.services.secret_service import SecretService
 from backend.services.model_qualification import qualify_decisions, EVIDENCE_KEY
+from backend.services.architect_catalog import ARCHITECT_EVIDENCE_KEY
+
+_PROBES = ExternalCallPool(12)
 
 AdapterFactory = Callable[[str, str | None], ProviderAdapter]
 PROVIDER_LABELS = {
@@ -92,7 +98,9 @@ def _qualification_failure(error: Exception) -> tuple[str, str, str]:
             return "transient_error", "provider_unavailable", "Provider temporarily unavailable — try verification later"
         if isinstance(current, ProviderModelNotFoundError):
             return "unavailable", "model_unavailable", "Model is not available from this Provider"
-        if isinstance(current, (ProviderInvalidRequestError, MalformedProviderResponseError)):
+        if isinstance(current, MalformedProviderResponseError):
+            return "transient_error", "malformed_generation", "The model did not return a complete answer — progress saved"
+        if isinstance(current, ProviderInvalidRequestError):
             return "unavailable", "incompatible_response", "Model does not support the required generation request"
         if isinstance(current, ProviderRuntimeError):
             return "transient_error", "generation_failed", "Generation failed — try verification again"
@@ -142,15 +150,29 @@ def qualification_pending(model) -> bool:
     return model.qualification_status in {"unknown", "transient_error", "verifying"} or metadata.get(ATTEMPT_KEY, {}).get("status") == "pending"
 
 
-def qualification_due(model) -> bool:
-    metadata = json.loads(model.metadata_json or "{}")
-    timestamp = metadata.get(ATTEMPT_KEY, {}).get("retry_at")
+def _active_retry_at(attempt: dict) -> datetime | None:
+    timestamp = attempt.get("retry_at")
     if timestamp:
         try:
-            if datetime.fromisoformat(timestamp) > utc_now():
-                return False
+            parsed = datetime.fromisoformat(timestamp)
+            parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed > utc_now() else None
         except (ValueError, TypeError):
             pass
+    return None
+
+
+def provider_qualification_retry_at(models) -> datetime | None:
+    attempts = [json.loads(model.metadata_json or "{}").get(ATTEMPT_KEY, {}) for model in models]
+    return max((retry for attempt in attempts
+                if attempt.get("status") == "pending" and attempt.get("scope") != "model"
+                and (retry := _active_retry_at(attempt))), default=None)
+
+
+def qualification_due(model) -> bool:
+    metadata = json.loads(model.metadata_json or "{}")
+    if _active_retry_at(metadata.get(ATTEMPT_KEY, {})):
+        return False
     checked = model.qualification_checked_at
     if checked and checked.tzinfo is None:
         checked = checked.replace(tzinfo=timezone.utc)
@@ -169,10 +191,19 @@ def failure_policy(error):
         if raw_status == 429:
             normalized = normalize_provider_error(current)
             return normalized.failure_scope, normalized.retry_after, normalized.quota_exhausted
+        if raw_status == 503:
+            from agenttree.providers.traffic_failure import safe_headers, seconds
+            response = getattr(current, "response", None)
+            headers = safe_headers(getattr(current, "headers", None) or getattr(response, "headers", None))
+            if (delay := seconds(headers.get("retry-after"))) is not None:
+                return "provider", delay, False
         current = current.__cause__
     if status != "transient_error":
         return "model", None, False
-    return "provider", None, code in {"provider_auth_failed", "generation_failed"}
+    if code == "malformed_generation":
+        return "model", None, False
+    delay = getattr(error, "traffic_cooldown", None)
+    return "provider", delay, code == "provider_auth_failed"
 
 
 class ModelDiscoveryService:
@@ -192,6 +223,8 @@ class ModelDiscoveryService:
         sleep: Callable[[float], None] | None = None,
     ) -> None:
         self._sleep = sleep or time.sleep
+        self._probe_seconds = 300
+        self._qualification_end = float("inf")
         self._database = database
         self._adapters = adapter_factory or create_provider_adapter
         self._generation = generation_factory or create_generation_provider
@@ -202,25 +235,26 @@ class ModelDiscoveryService:
     def _credential(self, connection: ProviderConnection) -> str | None:
         return self._secrets.reveal(connection.secret_id) if connection.secret_id else None
 
-    def _begin(self, connection: ProviderConnection) -> None:
-        connection.status = "testing"
-        connection.last_error = None
+    def _set_connection_status(self, provider_id: str, **values) -> bool:
+        result = self._database.execute(update(ProviderConnection).where(
+            ProviderConnection.id == provider_id, ProviderConnection.status != "disabled",
+        ).values(**values))
         self._database.commit()
+        return bool(result.rowcount)
+
+    def _begin(self, connection: ProviderConnection) -> None:
+        if not self._set_connection_status(connection.id, status="testing", last_error=None):
+            self._database.expire_all()
+            self._providers.require_operational(connection.id)
 
     def _succeed(self, connection: ProviderConnection) -> ProviderRead:
         provider_id = connection.id
-        connection.status = "connected"
-        connection.last_checked_at = utc_now()
-        connection.last_error = None
-        self._database.commit()
+        self._set_connection_status(provider_id, status="connected", last_checked_at=utc_now(), last_error=None)
         self._database.expire_all()
         return self._providers.get(provider_id)
 
     def _fail(self, connection: ProviderConnection, message: str) -> None:
-        connection.status = "error"
-        connection.last_checked_at = utc_now()
-        connection.last_error = message
-        self._database.commit()
+        self._set_connection_status(connection.id, status="error", last_checked_at=utc_now(), last_error=message)
 
     @staticmethod
     def _failure_message(label: str, action: str, error: Exception) -> str:
@@ -228,36 +262,45 @@ class ModelDiscoveryService:
         diagnostic = getattr(error, "diagnostic", None)
         return f"{message} ({diagnostic})" if diagnostic else message
 
+    @staticmethod
+    def _discovery_error(message, cause):
+        safe = ProviderOperationError(message)
+        safe.qualification_failure = _qualification_failure(cause)
+        safe.qualification_retry = failure_policy(cause)
+        return safe
+
     def test_connection(self, provider_id: str) -> ProviderRead:
-        connection = self._providers.get_model(provider_id)
+        connection = self._providers.require_operational(provider_id)
         self._begin(connection)
         try:
             adapter = self._adapters(connection.provider_type, connection.base_url)
-            adapter.test_connection(self._credential(connection))
+            with use_policy(resolve(self._database, provider_id)[0]):
+                adapter.test_connection(self._credential(connection))
         except (ProviderDiscoveryError, ServiceError, ValueError) as error:
             label = PROVIDER_LABELS.get(connection.provider_type, "Provider")
             message = self._failure_message(label, "connection test", error)
             self._fail(connection, message)
-            raise ProviderOperationError(message) from None
+            raise self._discovery_error(message, error) from None
         return self._succeed(connection)
 
     def discover_catalog(self, provider_id: str) -> ModelDiscoveryResponse:
         """Persist a provider catalog without blocking on generation checks."""
-        connection = self._providers.get_model(provider_id)
+        connection = self._providers.require_operational(provider_id)
         try:
             adapter = self._adapters(connection.provider_type, connection.base_url)
-            discovered = adapter.discover_models(self._credential(connection))
+            with use_policy(resolve(self._database, provider_id)[0]):
+                discovered = adapter.discover_models(self._credential(connection))
             unique = {}
             for model in discovered:
                 model_id = model.model_id.strip()
-                if model_id and model_id not in unique:
+                if 0 < len(model_id) <= 300 and model_id.isprintable() and model_id not in unique:
                     unique[model_id] = model
         except (ProviderDiscoveryError, ServiceError, ValueError) as error:
             label = PROVIDER_LABELS.get(connection.provider_type, "Provider")
             message = self._failure_message(label, "model discovery", error)
             # Catalog failure is separate from connection health. A successful
             # connection test remains connected and can be retried independently.
-            raise ProviderOperationError(message) from None
+            raise self._discovery_error(message, error) from None
 
         now = utc_now()
         existing = {model.model_id: model for model in connection.models}
@@ -277,10 +320,14 @@ class ModelDiscoveryService:
             stored.display_name = model.display_name
             metadata = dict(model.metadata or {})
             previous = json.loads(stored.metadata_json or "{}")
-            for key in (EVIDENCE_KEY, ATTEMPT_KEY):
+            for key in (EVIDENCE_KEY, ATTEMPT_KEY, ARCHITECT_EVIDENCE_KEY, "provider_traffic"):
                 if key in previous:
                     metadata[key] = previous[key]
             stored.metadata_json = json.dumps(metadata, sort_keys=True) if metadata else None
+            if model_id in RESERVED_TEST_MODELS:
+                stored.is_available = False
+                stored.generation_candidate = False
+                continue
             stored.is_available = True
             stored.generation_candidate = model.generation_candidate
             stored.discovered_at = now
@@ -296,13 +343,18 @@ class ModelDiscoveryService:
                 stored.qualification_message = "Cannot generate text required by AgentTree"
         self._database.commit()
 
-        provider = self._succeed(connection)
-        all_models = self._providers.models(connection.id, include_unusable=True)
+        self._succeed(connection)
+        return self._catalog_snapshot(connection.id)
+
+    def _catalog_snapshot(self, provider_id: str) -> ModelDiscoveryResponse:
+        # Serialize one persisted view, including database-normalized timestamps.
+        self._database.expire_all()
+        all_models = self._providers.models(provider_id, include_unusable=True)
         return ModelDiscoveryResponse(
-            provider=provider,
+            provider=self._providers.get(provider_id),
             models=all_models,
             summary=ModelQualificationSummary(
-                discovered_count=len(unique),
+                discovered_count=sum(1 for item in all_models if item.is_available),
                 candidate_count=sum(1 for item in all_models if item.is_available and item.generation_candidate),
                 usable_count=sum(1 for item in all_models if item.qualification_status == "qualified"),
                 unavailable_count=sum(1 for item in all_models if item.qualification_status == "unavailable"),
@@ -310,8 +362,27 @@ class ModelDiscoveryService:
             ),
         )
 
+    def _probe(self, operation):
+        remaining = min(self._probe_seconds, self._qualification_end - time.monotonic())
+        if remaining <= 0:
+            raise ProviderTimeoutError("Qualification deadline expired")
+        from agenttree.providers.traffic import traffic_context, _check
+        end = time.monotonic() + remaining
+        def check():
+            if time.monotonic() >= end:
+                raise ProviderTimeoutError("Qualification probe expired")
+        from agenttree.providers.traffic import _traffic_context
+        parent_check = _traffic_context.get().get("check")
+        def check_both():
+            if parent_check:
+                parent_check()
+            check()
+        _check()
+        with traffic_context(check=check_both, remaining=lambda: max(0.0, end - time.monotonic())):
+            return _PROBES.call(operation, timeout=remaining)
+
     def _retry(self, operation):
-        for attempt in range(2):
+        for attempt in range(self._qualification_retries + 1):
             try:
                 return operation()
             except Exception as error:
@@ -320,7 +391,7 @@ class ModelDiscoveryService:
                 status, code, _ = _qualification_failure(error)
                 _, retry_after, fatal = failure_policy(error)
                 delay = retry_after if retry_after is not None else 1
-                if attempt or status != "transient_error" or fatal or code in {"generation_failed", "verification_stopped"} or delay > 5:
+                if attempt >= self._qualification_retries or status != "transient_error" or fatal or code in {"generation_failed", "verification_stopped", "provider_auth_failed"} or delay > min(5, self._qualification_end - time.monotonic()):
                     raise
                 self._sleep(delay)
 
@@ -334,7 +405,7 @@ class ModelDiscoveryService:
             "options": {"temperature": 0, "num_predict": 32},
         }
         with self._ollama_client(
-            timeout=self.OLLAMA_VERIFICATION_TIMEOUT_SECONDS,
+            timeout=self._probe_seconds,
             follow_redirects=False,
             trust_env=not url_targets_loopback(base_url),
         ) as client:
@@ -352,8 +423,7 @@ class ModelDiscoveryService:
 
     def _verify_ollama(self, connection: ProviderConnection, model_id: str) -> None:
         from agenttree.providers import BaseProvider, ProviderConfig, ProviderResponse
-        from agenttree.providers.traffic import governed
-        from backend.providers.generation import traffic_scope_key
+        from backend.providers.generation import govern_generation
         service = self
         class Probe(BaseProvider):
             def generate(self, request):
@@ -362,10 +432,10 @@ class ModelDiscoveryService:
                 except httpx.HTTPError as error:
                     raise normalize_provider_error(error) from None
                 return ProviderResponse("OK", connection.name, model_id)
-        provider = governed(Probe(ProviderConfig(connection.name, model=model_id)),
-                            key=traffic_scope_key(connection, self._credential(connection)))
-        provider.generate(ProviderRequest(prompt=self.OLLAMA_VERIFICATION_PROMPT, max_tokens=32,
-            metadata={"purpose": "studio_model_qualification"}))
+        provider = govern_generation(Probe(ProviderConfig(connection.name, model=model_id)),
+                                     connection, self._credential(connection))
+        self._probe(lambda: provider.generate(ProviderRequest(prompt=self.OLLAMA_VERIFICATION_PROMPT, max_tokens=32,
+            metadata={"purpose": "studio_model_qualification"})))
 
     def _verify_generation(self, connection: ProviderConnection, model_id: str) -> None:
         if connection.provider_type == "ollama":
@@ -385,7 +455,7 @@ class ModelDiscoveryService:
             metadata={"purpose": "studio_model_qualification"},
         )
         try:
-            response = provider.generate(request)
+            response = self._probe(lambda: provider.generate(request))
         except MalformedProviderResponseError as error:
             diagnostic = getattr(error, "diagnostics", {})
             if not (diagnostic.get("response_received") is True
@@ -395,7 +465,7 @@ class ModelDiscoveryService:
             # One bounded continuation for proven output exhaustion, on the
             # same adapter/model. Never turn reasoning-only text into an answer.
             from dataclasses import replace
-            response = provider.generate(replace(request, max_tokens=2048))
+            response = self._probe(lambda: provider.generate(replace(request, max_tokens=2048)))
         content = getattr(response, "content", None)
         if not isinstance(content, str) or not content.strip():
             raise IncompatibleProviderResponse()
@@ -410,16 +480,15 @@ class ModelDiscoveryService:
         class Client:
             def generate(self, **kwargs):
                 base_url = (connection.base_url or "http://localhost:11434").rstrip("/")
-                with service._ollama_client(timeout=120.0, follow_redirects=False, trust_env=not url_targets_loopback(base_url)) as client:
+                with service._ollama_client(timeout=service._probe_seconds, follow_redirects=False, trust_env=not url_targets_loopback(base_url)) as client:
                     response = client.post(f"{base_url}/api/generate", json=kwargs)
                 response.raise_for_status()
                 return response.json()
-        from agenttree.providers.traffic import governed
-        from backend.providers.generation import traffic_scope_key
-        return governed(OllamaProvider(ProviderConfig(connection.name, model=model_id), client=Client()),
-                        key=traffic_scope_key(connection, self._credential(connection)))
+        from backend.providers.generation import govern_generation
+        return govern_generation(OllamaProvider(ProviderConfig(connection.name, model=model_id), client=Client()),
+                                 connection, self._credential(connection))
 
-    def verify_model(self, provider_id: str, model_id: str, *, force: bool = True) -> ProviderModelVerificationResponse:
+    def verify_model(self, provider_id: str, model_id: str, *, force: bool = True, batch_end: float | None = None) -> ProviderModelVerificationResponse:
         from backend.services.qualification_control import qualification_traffic
         events = []
         def observe(event, data):
@@ -427,29 +496,31 @@ class ModelDiscoveryService:
             if len(events) > 64:
                 events.pop(0)
         # Cancellation is handled by the existing durable attempt machinery.
-        with qualification_traffic(provider_id, observe):
+        policy = model_policy(self._database, provider_id, model_id)
+        self._qualification_retries = policy["qualification_retries"]
+        self._probe_seconds = policy["probe_seconds"]
+        self._qualification_end = time.monotonic() + policy["qualification_seconds"]
+        if batch_end is not None:
+            self._qualification_end = min(self._qualification_end, batch_end)
+        with use_policy({**policy, "transport_seconds": min(policy["transport_seconds"], self._probe_seconds)}), qualification_traffic(provider_id, observe):
             return self._verify_model(provider_id, model_id, force=force, traffic_events=events)
 
     def _verify_model(self, provider_id: str, model_id: str, *, force: bool = True,
                       traffic_events=None) -> ProviderModelVerificationResponse:
-        connection = self._providers.get_model(provider_id)
+        connection = self._providers.require_operational(provider_id)
         model = next((item for item in connection.models if item.model_id == model_id), None)
-        if model is None or not model.is_available:
+        if model is None or not model.is_available or model.model_id in RESERVED_TEST_MODELS:
             raise ResourceNotFoundError("Discovered provider model not found")
         if not model.generation_candidate or (not force and not qualification_due(model)):
             return ProviderModelVerificationResponse(provider=self._providers.get(provider_id), model=self._providers.serialize_model(model))
         metadata_before = json.loads(model.metadata_json or "{}")
-        retry_at = metadata_before.get(ATTEMPT_KEY, {}).get("retry_at")
-        if retry_at:
-            try:
-                if datetime.fromisoformat(retry_at) > utc_now():
-                    return ProviderModelVerificationResponse(provider=self._providers.get(provider_id), model=self._providers.serialize_model(model))
-            except (ValueError, TypeError):
-                pass
+        pending = metadata_before.get(ATTEMPT_KEY, {})
+        if _active_retry_at(pending) or provider_qualification_retry_at(connection.models):
+            return ProviderModelVerificationResponse(provider=self._providers.get(provider_id), model=self._providers.serialize_model(model))
         previous = (model.qualification_status, model.qualification_checked_at, model.qualification_error_code, model.qualification_message)
-        resume_evidence = metadata_before.get(EVIDENCE_KEY) if (
-            previous[0] == "transient_error" or metadata_before.get(ATTEMPT_KEY, {}).get("status") == "pending"
-        ) else None
+        resume_evidence = pending.get("checkpoint")
+        if resume_evidence is None and previous[0] == "transient_error":
+            resume_evidence = metadata_before.get(EVIDENCE_KEY)
         if not isinstance(resume_evidence, dict) or resume_evidence.get("generation") != "passed" or resume_evidence.get("version") != 1:
             resume_evidence = None
 
@@ -500,12 +571,20 @@ class ModelDiscoveryService:
                     config = ProviderConfig("qualification")
                 capabilities = getattr(delegate, "capabilities", None)
                 def generate(self, request):
-                    return service._retry(lambda: delegate.generate(request))
+                    return service._retry(lambda: service._probe(lambda: delegate.generate(request)))
             # Probe fakes and optional adapters may not expose capabilities.
             if RetriedProvider.capabilities is None:
                 from agenttree.providers import ProviderCapabilities
                 RetriedProvider.capabilities = ProviderCapabilities()
-            evidence = qualify_decisions(RetriedProvider(), previous=resume_evidence)
+            def checkpoint(name, evidence):
+                # Keep successful requalification evidence separate from this new attempt.
+                snapshot = dict(metadata_before)
+                snapshot[ATTEMPT_KEY] = {"status":"running", "current_probe":name,
+                    "checked_at":checked_at.isoformat(), "checkpoint":evidence, "previous_status":previous[0]}
+                model.metadata_json = json.dumps(snapshot, sort_keys=True)
+                self._database.commit()
+
+            evidence = qualify_decisions(RetriedProvider(), previous=resume_evidence, checkpoint=checkpoint)
         except Exception as error:  # SDK and HTTP exception classes differ by provider
             qualification_status, error_code, message = _qualification_failure(error)
             model.qualification_status = qualification_status
@@ -530,11 +609,15 @@ class ModelDiscoveryService:
                 retry_after = interrupted.get("retry_after")
                 fatal = interrupted.get("fatal", False)
             attempt = {"status": "pending", "reason_code": model.qualification_error_code,
-                       "scope": scope, "checked_at": utc_now().isoformat()}
+                       "scope": scope, "fatal": fatal, "checked_at": utc_now().isoformat()}
             if "traffic_failure" in locals():
                 attempt["traffic_failure"] = traffic_failure
             if retry_after is not None:
                 attempt["retry_at"] = (utc_now() + timedelta(seconds=retry_after)).isoformat()
+            elif model.qualification_error_code == "provider_rate_limited":
+                attempt["retry_at"] = (utc_now() + timedelta(seconds=15)).isoformat()
+            if "evidence" in locals():
+                attempt["checkpoint"] = evidence
             # Completed prior proof survives an interrupted recheck; it is not
             # presented as new proof. This attempt remains independently pending.
             if previous[0] in {"qualified", "limited"}:
@@ -563,6 +646,9 @@ class ModelDiscoveryService:
 
     def discover_models(self, provider_id: str) -> ModelDiscoveryResponse:
         """Backward-compatible catalog plus sequential verification operation."""
+        connection = self._providers.require_operational(provider_id)
+        if provider_qualification_retry_at(connection.models):
+            return self._catalog_snapshot(provider_id)
         catalog = self.discover_catalog(provider_id)
         for model in catalog.models:
             if model.is_available and model.generation_candidate:
@@ -573,16 +659,4 @@ class ModelDiscoveryService:
                     # failure. Keep the remaining diagnostic rows unqualified.
                     break
 
-        provider = self._providers.get(provider_id)
-        all_models = self._providers.models(provider_id, include_unusable=True)
-        return ModelDiscoveryResponse(
-            provider=provider,
-            models=all_models,
-            summary=ModelQualificationSummary(
-                discovered_count=catalog.summary.discovered_count,
-                candidate_count=catalog.summary.candidate_count,
-                usable_count=sum(1 for item in all_models if item.qualification_status == "qualified"),
-                unavailable_count=sum(1 for item in all_models if item.qualification_status == "unavailable"),
-                transient_error_count=sum(1 for item in all_models if item.qualification_status == "transient_error"),
-            ),
-        )
+        return self._catalog_snapshot(provider_id)

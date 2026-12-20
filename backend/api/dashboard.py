@@ -52,7 +52,7 @@ def my_dashboard(request: Request, database: Session = Depends(get_db)) -> MyDas
         result.onboarding.provider_ready = any(status == "connected" for _, status in ready)
         result.ready_models_count = len(ready)
     if can("view_executions"):
-        completed = select(Run.id).where(Run.status == "completed", Run.tree_id.in_(accessible_ids)).order_by(Run.started_at.desc())
+        completed = select(Run.id).where(Run.status == "completed", Run.tree_id.in_(accessible_ids), auth.run_scope(user.id)).order_by(Run.started_at.desc())
         if not user.is_admin:
             # Older synchronous Studio runs lack ownership; count them only on
             # currently granted Trees. Owned runs must belong to this account.
@@ -73,8 +73,8 @@ def my_dashboard(request: Request, database: Session = Depends(get_db)) -> MyDas
     if can("manage_secrets"):
         result.secrets_count = database.scalar(select(func.count()).select_from(Secret)) or 0
     if can("view_executions"):
-        result.runs_count = database.scalar(select(func.count()).select_from(Run).where(auth.tree_access_filter(user, Run.tree_id))) or 0
-        runs = database.scalars(select(Run).where(auth.tree_access_filter(user, Run.tree_id)).order_by(Run.started_at.desc()).limit(5)).all()
+        result.runs_count = database.scalar(select(func.count()).select_from(Run).where(auth.tree_access_filter(user, Run.tree_id), auth.run_scope(user.id))) or 0
+        runs = database.scalars(select(Run).where(auth.tree_access_filter(user, Run.tree_id), auth.run_scope(user.id)).order_by(Run.started_at.desc()).limit(5)).all()
         result.recent_runs = [RecentRunSummary(
             id=run.id, tree_id=run.tree_id, tree_name=run.tree.name,
             status=run.status, started_at=run.started_at,

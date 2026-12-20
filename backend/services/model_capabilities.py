@@ -1,6 +1,9 @@
 """Shared role gating for readiness and runtime; qualification is evidence."""
 import json
 
+# Reserved identifier used by Studio's historical HTTP QA adapter.
+RESERVED_TEST_MODELS = frozenset({"fixture-token-adapter"})
+
 ROLE_CHECKS = {
     "root": ("structured_output", "root_planning", "triage", "final_review"),
     "manager": ("structured_output", "decomposition", "manager_review"),
@@ -9,7 +12,7 @@ ROLE_CHECKS = {
 
 
 def supports_agent_role(model, role: str) -> bool:
-    if role not in ROLE_CHECKS or not (model.is_available and model.generation_candidate
+    if getattr(model, "model_id", None) in RESERVED_TEST_MODELS or role not in ROLE_CHECKS or not (model.is_available and model.generation_candidate
                                       and model.qualification_status in {"qualified", "limited"}):
         return False
     try:
@@ -26,4 +29,16 @@ def supports_agent_role(model, role: str) -> bool:
     return isinstance(checks, dict) and all(
         isinstance(checks.get(name), dict) and checks[name].get("status") == "passed"
         for name in ROLE_CHECKS[role]
+    )
+
+
+def model_disallows_tools(model) -> bool:
+    """An explicit negative catalog flag is meaningful; absent evidence is unknown."""
+    try:
+        metadata = json.loads(model.metadata_json or "{}")
+    except (TypeError, ValueError):
+        return False
+    capabilities = metadata.get("capabilities") if isinstance(metadata, dict) else None
+    return isinstance(capabilities, dict) and any(
+        capabilities.get(key) is False for key in ("function_calling", "tool_calling", "tools")
     )

@@ -122,9 +122,10 @@ def get_tree(tree_id: str, database: Session = Depends(get_db)) -> TreeDetailRea
 def update_tree(
     tree_id: str,
     payload: TreeUpdate,
+    request: Request,
     database: Session = Depends(get_db),
 ) -> TreeDetailRead:
-    return TreeService(database).update(tree_id, payload)
+    return TreeService(database).update(tree_id, payload, user=current_user(request, database))
 
 
 @router.delete("/{tree_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -155,15 +156,30 @@ def save_tree_draft(
 def replace_ready_tree_configuration(
     tree_id: str,
     payload: TreeDraftPayload,
+    request: Request,
+    as_draft: bool = Query(default=False),
     database: Session = Depends(get_db),
 ) -> TreeDetailRead:
-    return TreeService(database).replace_ready_configuration(tree_id, payload)
+    return TreeService(database).replace_ready_configuration(
+        tree_id, payload, user=current_user(request, database), as_draft=as_draft,
+    )
+
+
+@router.post("/{tree_id}/duplicate", response_model=TreeDetailRead, status_code=status.HTTP_201_CREATED)
+def duplicate_tree(
+    tree_id: str,
+    request: Request,
+    name: str | None = Query(default=None, max_length=160),
+    database: Session = Depends(get_db),
+) -> TreeDetailRead:
+    return TreeService(database).duplicate(tree_id, name=name, user=current_user(request, database))
 
 
 @router.post("/{tree_id}/validate", response_model=TreeValidationRead)
 def validate_tree(
     tree_id: str,
+    request: Request,
     mark_ready: bool = Query(default=False),
     database: Session = Depends(get_db),
 ) -> TreeValidationRead:
-    return TreeService(database).validate(tree_id, mark_ready=mark_ready)
+    return TreeService(database).validate(tree_id, mark_ready=mark_ready, user=current_user(request, database))

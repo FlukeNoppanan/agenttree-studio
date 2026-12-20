@@ -15,17 +15,20 @@ router = APIRouter(tags=["runs"])
 
 
 @router.get("/trees/{tree_id}/live", response_model=TreeLiveRead)
-def tree_live(tree_id: str, database: Session = Depends(get_db)) -> TreeLiveRead:
-    return RunService(database).live(tree_id)
+def tree_live(tree_id: str, database: Session = Depends(get_db), request: Request = None) -> TreeLiveRead:
+    user = current_user(request, database) if request else None
+    return RunService(database).live(tree_id, viewer_id=user.id if user else None)
 
 
 @router.post("/trees/{tree_id}/test-run", response_model=RunDetailRead)
 def test_run(
     tree_id: str,
     payload: TestRunRequest,
+    request: Request,
     database: Session = Depends(get_db),
 ) -> RunDetailRead:
-    return RunService(database).test_run(tree_id, payload)
+    user = current_user(request, database)
+    return RunService(database).test_run(tree_id, payload, submitted_by_user_id=user.id)
 
 
 @router.get("/runs", response_model=list[RunRead] | RunPageRead)
@@ -40,7 +43,8 @@ def list_runs(
     after: datetime | None = Query(default=None),
     before: datetime | None = Query(default=None),
 ) -> list[RunRead] | RunPageRead:
-    allowed = {tree.id for tree in AuthService(database).accessible_trees(current_user(request, database))}
+    user = current_user(request, database)
+    allowed = {tree.id for tree in AuthService(database).accessible_trees(user)}
     # Preserve the original array contract for callers that do not opt into pages.
     if isinstance(page, int):
         if any(value is not None and value.utcoffset() is None for value in (after, before)):
@@ -49,9 +53,9 @@ def list_runs(
             raise HTTPException(422, "Start must be before end")
         return RunService(database).page(allowed_tree_ids=allowed, page=page,
             page_size=page_size, status=status.value if status else None,
-            tree_id=tree_id, search=search, after=after, before=before)
+            tree_id=tree_id, search=search, after=after, before=before, viewer_id=user.id)
     return [run for run in RunService(database).list(
-        status=status.value if status else None, tree_id=tree_id,
+        status=status.value if status else None, tree_id=tree_id, viewer_id=user.id,
     ) if run.tree_id in allowed]
 
 
@@ -73,8 +77,10 @@ def list_tree_runs(
     tree_id: str,
     status: RunStatus | None = Query(default=None),
     database: Session = Depends(get_db),
+    request: Request = None,
 ) -> list[RunRead]:
+    user = current_user(request, database) if request else None
     return RunService(database).list(
         status=status.value if status else None,
-        tree_id=tree_id,
+        tree_id=tree_id, viewer_id=user.id if user else None,
     )

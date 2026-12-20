@@ -13,6 +13,7 @@ class Tree(TimestampMixin, Base):
     __tablename__ = "trees"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    conversation_owner_id: Mapped[str | None] = mapped_column(String(36))
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     template: Mapped[str] = mapped_column(String(80), nullable=False, default="blank")
@@ -57,6 +58,7 @@ class TreeVersion(TimestampMixin, Base):
     # Portable Template Definition plus an instance-only Agent ref map. This
     # snapshot survives source-template edits/deletion and contains no bindings.
     template_instance_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    architect_provenance_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     tree = relationship("Tree", back_populates="versions", foreign_keys=[tree_id])
     agents = relationship(

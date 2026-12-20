@@ -22,6 +22,7 @@ class ProviderStatus(str, Enum):
     TESTING = "testing"
     CONNECTED = "connected"
     ERROR = "error"
+    DISABLED = "disabled"
 
 
 class ModelQualificationStatus(str, Enum):
@@ -50,6 +51,7 @@ class ProviderUpdate(BaseModel):
     provider_type: ProviderType | None = None
     secret_id: str | None = None
     base_url: str | None = Field(default=None, max_length=500)
+    enabled: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -78,6 +80,7 @@ class ProviderRead(BaseModel):
     candidate_models_count: int = 0
     pending_rechecks_count: int = 0
     qualification_pause_code: str | None = None
+    qualification_retry_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -90,6 +93,8 @@ class ProviderModelRead(BaseModel):
     model_id: str
     display_name: str | None
     metadata: dict[str, Any] | None
+    model_preset: dict[str, Any] | None = None
+    availability: str = "unknown"
     is_available: bool
     generation_candidate: bool
     qualification_status: ModelQualificationStatus

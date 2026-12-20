@@ -10,7 +10,7 @@ from sqlalchemy import func, or_, select
 from backend.db.session import get_db
 from backend.models.auth import SecurityEvent, User, UserSession
 from backend.schemas.auth import (
-    AccountRead, ChangePasswordRequest, CreateUserRequest, LoginRequest, ResetPasswordRequest,
+    AccountRead, ChangePasswordRequest, ProfileUpdateRequest, CreateUserRequest, LoginRequest, ResetPasswordRequest,
     SecurityEventPage, SecurityEventRead, TokenCreateRequest, TokenCreated, TokenRead, UpdateUserRequest, UserRead,
 )
 from backend.schemas.tree import TreeListRead
@@ -56,6 +56,14 @@ def account(request: Request, database: Session = Depends(get_db)) -> AccountRea
     return AuthService(database).account(user, session)
 
 
+@router.patch("/auth/account", response_model=UserRead)
+def update_profile(payload: ProfileUpdateRequest, request: Request, database: Session = Depends(get_db)) -> UserRead:
+    user = current_user(request, database)
+    user.display_name = (payload.display_name or "").strip() or None
+    database.commit()
+    return AuthService.read(user)
+
+
 @router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(request: Request, response: Response, database: Session = Depends(get_db)) -> None:
     user = current_user(request, database)
@@ -75,6 +83,12 @@ def change_password(payload: ChangePasswordRequest, request: Request, database: 
         raise HTTPException(401, "Cookie session required")
     AuthService(database).change_password(user, payload.current_password, payload.new_password, session)
     return AuthService.read(user)
+
+
+@router.get("/users/access-profiles")
+def access_profiles() -> dict:
+    from backend.schemas.auth import ACCESS_PROFILES
+    return {"profiles": [{"id": key, "permissions": value} for key, value in ACCESS_PROFILES.items()]}
 
 
 @router.get("/users", response_model=list[UserRead])
@@ -166,7 +180,7 @@ def list_tokens(request: Request, database: Session = Depends(get_db)) -> list[T
 
 @router.post("/auth/tokens", response_model=TokenCreated, status_code=status.HTTP_201_CREATED)
 def create_token(payload: TokenCreateRequest, request: Request, database: Session = Depends(get_db)) -> TokenCreated:
-    return AuthService(database).create_token(current_user(request, database), payload.name)
+    return AuthService(database).create_token(current_user(request, database), payload.name, payload.conversation_scopes)
 
 
 @router.delete("/auth/tokens/{token_id}", status_code=status.HTTP_204_NO_CONTENT)

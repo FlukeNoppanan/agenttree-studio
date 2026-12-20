@@ -41,8 +41,14 @@ class HttpDiscoveryAdapter:
             if self._client is not None:
                 response = self._client.get(url, headers=headers, params=params)
             else:
+                from backend.services.runtime_policy import active_policy
+                policy = active_policy.get()
+                timeout = 15.0
+                if policy:
+                    read = policy["discovery_seconds"]
+                    timeout = httpx.Timeout(read, connect=min(read, policy["connect_seconds"]))
                 with httpx.Client(
-                    timeout=15.0,
+                    timeout=timeout,
                     follow_redirects=False,
                     trust_env=self.trust_env,
                 ) as client:

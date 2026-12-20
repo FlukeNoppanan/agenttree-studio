@@ -1,5 +1,8 @@
 """Ollama local-server model discovery."""
 
+from functools import lru_cache
+import re
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -38,3 +41,44 @@ class OllamaAdapter(HttpDiscoveryAdapter, ProviderAdapter):
                 metadata=metadata,
             ))
         return tuple(models)
+
+
+def _context_limit(value):
+    return value if type(value) is int and 512 <= value <= 1048576 else None
+
+
+def ollama_context_limits(base_url, model):
+    """Read non-secret context facts from one configured Ollama connection."""
+    return dict(_ollama_context_snapshot(base_url, model, int(monotonic() // 60)))
+
+
+@lru_cache(maxsize=128)
+def _ollama_context_snapshot(base_url, model, _minute):
+    origin = (base_url or "http://localhost:11434").rstrip("/")
+    facts = {}
+    with httpx.Client(timeout=1.25, follow_redirects=False, trust_env=not url_targets_loopback(origin)) as client:
+        try:
+            response = client.post(f"{origin}/api/show", json={"model": model})
+            response.raise_for_status()
+            doc = response.json()
+            advertised = [limit for key, value in doc.get("model_info", {}).items()
+                          if key.endswith(".context_length") and (limit := _context_limit(value))]
+            if advertised:
+                facts["advertised_context"] = min(advertised)
+            configured = re.search(r"(?m)^\s*num_ctx\s+(\d+)\s*$", doc.get("parameters") or "")
+            if configured and (limit := _context_limit(int(configured[1]))):
+                facts["configured_context"] = limit
+        except (httpx.HTTPError, TypeError, ValueError, AttributeError):
+            pass
+        try:
+            response = client.get(f"{origin}/api/ps")
+            response.raise_for_status()
+            running = response.json().get("models", [])
+            for item in running:
+                if item.get("name") == model or item.get("model") == model:
+                    if limit := _context_limit(item.get("context_length")):
+                        facts["allocated_context"] = limit
+                    break
+        except (httpx.HTTPError, TypeError, ValueError, AttributeError):
+            pass
+    return tuple(facts.items())

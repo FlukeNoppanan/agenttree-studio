@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import timezone
+
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.models.common import utc_now
 from backend.models.secret import Secret
-from backend.schemas.secret import SecretCreate, SecretRead
+from backend.schemas.secret import SecretCreate, SecretRead, SecretReplacement
 from backend.services.dependency_service import DependencyService
 from backend.services.errors import (
     ResourceConflictError,
@@ -88,6 +91,27 @@ class SecretService:
         if secret is None:
             raise ResourceNotFoundError("Secret not found")
         return self._decrypt(secret.encrypted_value)
+
+    def replace_value(self, secret_id: str, payload: SecretReplacement) -> SecretRead:
+        secret = self._database.get(Secret, secret_id)
+        if secret is None:
+            raise ResourceNotFoundError("Secret not found")
+        expected = payload.expected_updated_at
+        current = secret.updated_at
+        expected = expected if expected.tzinfo is not None else expected.replace(tzinfo=timezone.utc)
+        current_utc = current if current.tzinfo is not None else current.replace(tzinfo=timezone.utc)
+        if expected != current_utc:
+            raise ResourceConflictError("Secret changed. Reload it before replacing the value.")
+        encrypted = self._cipher().encrypt(payload.value.encode("utf-8")).decode("utf-8")
+        saved = self._database.execute(update(Secret)
+            .where(Secret.id == secret_id, Secret.updated_at == current)
+            .values(encrypted_value=encrypted, updated_at=utc_now()))
+        if saved.rowcount != 1:
+            self._database.rollback()
+            raise ResourceConflictError("Secret changed. Reload it before replacing the value.")
+        self._database.commit()
+        self._database.refresh(secret)
+        return self._read(secret)
 
     def delete(self, secret_id: str) -> None:
         inspection = DependencyService(self._database).secret(secret_id)

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from backend.db.session import SessionLocal
 from backend.models.run import Run
+from backend.models.tree import Tree
 from backend.core.config import settings
 from backend.core.public_api import rate_limited
 from backend.services.auth_service import AuthService, COOKIE_NAME
@@ -19,7 +20,7 @@ def required_access(path: str, method: str) -> tuple[str, str | None] | None:
         return ("webhook_ingress", None)
     if path == "/api/v1/health" and method == "GET":
         return None
-    if path.startswith("/api/v1/") or path.startswith("/api/v2/"):
+    if path.startswith(("/api/v1/", "/api/v2/", "/api/public/v3/")):
         return ("public_api", None)
     if path in {"/api/health", "/api/system-health", "/api/auth/login"}:
         return None
@@ -31,11 +32,19 @@ def required_access(path: str, method: str) -> tuple[str, str | None] | None:
         return ("use_trees", None)
     if path == "/api/me/trees":
         return ("use_trees", None)
+    if path in {"/api/workspace/catalog", "/api/workspace/downloads/cli"} and method == "GET":
+        return ("authenticated", None)
+    if path == "/api/workspace/chats" or path.startswith("/api/workspace/chats/") or path == "/api/studio-help":
+        return ("authenticated", None)
+    if path == "/api/workspace/studio/runs" or path.startswith("/api/workspace/studio/runs/"):
+        return ("use_trees", None)
     if path.startswith("/api/users"):
+        return ("admin", None)
+    if path == "/api/runtime-settings" or path.startswith("/api/runtime-settings/"):
         return ("admin", None)
     if path == "/api/security-events":
         return ("admin", None)
-    if path == "/api/dashboard/summary":
+    if path in {"/api/dashboard/summary", "/api/system-health/monitor"}:
         return ("admin", None)
     if path == "/api/dashboard/me":
         return ("authenticated", None)
@@ -43,6 +52,7 @@ def required_access(path: str, method: str) -> tuple[str, str | None] | None:
         return ("view_executions", None)
     for prefix, permission in (
         ("/api/templates", "manage_trees_agents"),
+        ("/api/architect", "manage_trees_agents"),
         ("/api/tool-catalog", "manage_tools_mcp"),
         ("/api/secrets", "manage_secrets"),
         ("/api/providers", "manage_providers_models"),
@@ -100,7 +110,7 @@ class AuthMiddleware:
             # The ingress handler verifies its own credential; cookie sessions and ats_ keys do not authorize it.
             await self.app(scope, receive, webhook_send)
             return
-        if path.startswith(("/api/v1/", "/api/v2/")):
+        if path.startswith(("/api/v1/", "/api/v2/", "/api/public/v3/")):
             incoming_id = request.headers.get("x-request-id", "")
             request_id = incoming_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", incoming_id) else f"req_{uuid4().hex}"
             request.state.request_id = request_id
@@ -112,7 +122,8 @@ class AuthMiddleware:
 
             async def public_reject(code: int, error_code: str, message: str):
                 await JSONResponse({"error": {"code": error_code, "message": message, "request_id": request_id}},
-                                   status_code=code)(scope, receive, send_with_id)
+                                   status_code=code, headers={"Retry-After": "60"} if code == 429 and
+                                   path.startswith("/api/public/v3/") else None)(scope, receive, send_with_id)
 
             if path == "/api/v1/health" and request.method == "GET":
                 await self.app(scope, receive, send_with_id)
@@ -134,8 +145,13 @@ class AuthMiddleware:
                         await public_reject(401, "invalid_api_key", "A valid API key is required.")
                     return
                 user, token = resolved
+                if token.conversation_scopes is not None and not path.startswith("/api/public/v3/"):
+                    await public_reject(403, "wrong_api_version", "Use this conversation key with Public API v3.")
+                    return
                 kind_limit = None
-                if request.method == "POST" and path == "/api/v2/runs":
+                if path.startswith("/api/public/v3/"):
+                    kind_limit = ("v3_read", 300) if request.method == "GET" else ("v3_write", 60)
+                elif request.method == "POST" and path == "/api/v2/runs":
                     kind_limit = ("v2_submit", 30)
                 elif request.method == "POST" and path.endswith("/cancel"):
                     kind_limit = ("v2_cancel", 60)
@@ -197,7 +213,15 @@ class AuthMiddleware:
             elif path.startswith("/api/runs/"):
                 run = database.get(Run, path.split("/")[3])
                 if run is not None:
+                    if not service.can_view_conversation_run(user.id, run):
+                        await reject(403, "Access denied")
+                        return
                     tree_id = run.tree_id
+            if user.is_admin and tree_id:
+                resource = database.get(Tree, tree_id)
+                if resource and resource.conversation_owner_id not in (None, user.id):
+                    await reject(403, "Access denied")
+                    return
             if not user.is_admin:
                 permissions = {item.permission for item in user.permissions}
                 allowed = need == "authenticated" or need in permissions

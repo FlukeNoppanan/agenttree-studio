@@ -8,11 +8,11 @@ from typing import Iterable
 from uuid import uuid4
 
 from agenttree import ManagerAgent, RootAgent, SpecialistAgent
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from backend.models.provider import ProviderConnection, ProviderModel
-from backend.services.model_capabilities import supports_agent_role
+from backend.services.model_capabilities import model_disallows_tools, supports_agent_role
 from backend.models.tool import ToolAssignment, ToolConnection
 from backend.models.auth import User
 from backend.services.auth_service import AuthService
@@ -20,9 +20,11 @@ from backend.models.tree import AgentConfig, OutputConfig, Tree, TreeVersion, Tr
 from backend.models.destination import ResultDestination
 from backend.repositories.protocols import TreeRepository
 from backend.repositories.sqlalchemy import SQLAlchemyTreeRepository
+from backend.schemas.architect import ArchitectRepair
 from backend.schemas.tree import (
     AgentDraft,
     AgentRead,
+    AgentType,
     OutputDraft,
     ToolAssignmentDraft,
     ToolAssignmentRead,
@@ -40,6 +42,7 @@ from backend.schemas.tool_loop import ToolLoopSettings
 from backend.services.errors import (
     ResourceConflictError,
     ResourceNotFoundError,
+    RunRequestError,
     ServiceError,
 )
 from backend.schemas.template import upgrade_template_definition
@@ -199,8 +202,12 @@ class TreeService:
 
     def create(
         self, payload: TreeDraftPayload, *, template_instance: dict | None = None, user: User | None = None,
+        tree_id: str | None = None, architect_provenance: dict | None = None,
+        conversation_owner_id: str | None = None,
     ) -> TreeDetailRead:
         tree = Tree(
+            id=tree_id or str(uuid4()),
+            conversation_owner_id=conversation_owner_id,
             name=payload.name,
             description=payload.description,
             template=payload.template,
@@ -211,6 +218,7 @@ class TreeService:
         version = TreeVersion(
             tree=tree, version_number=1, status="draft",
             template_instance_json=template_instance,
+            architect_provenance_json=architect_provenance,
         )
         self._database.add(version)
         self._database.flush()
@@ -222,18 +230,99 @@ class TreeService:
         ])
         if user is not None:
             AuthService(self._database).grant_created_tree(user, tree.id)
+            if architect_provenance and "learning" in architect_provenance:
+                from backend.learning.store import link_draft
+                link_draft(self._database, user, tree.id, version.id)
         self._database.commit()
         self._database.expire_all()
         return self.get(tree.id)
 
     def save_draft(self, tree_id: str, payload: TreeDraftPayload) -> TreeDetailRead:
         tree = self._get_model(tree_id)
-        self._write_version(tree, tree.current_version, payload)
+        self._claim_edit(tree, payload)
+        version = tree.current_version
+        self._write_version(tree, version, payload)
+        if version.architect_provenance_json is not None:
+            prov = dict(version.architect_provenance_json)
+            mutated = False
+            current_ids = {agent.id for agent in payload.agents}
+            existing_reqs = prov.get("agent_requirements")
+            if isinstance(existing_reqs, dict):
+                pruned = {aid: flags for aid, flags in existing_reqs.items() if aid in current_ids}
+                if len(pruned) != len(existing_reqs):
+                    prov["agent_requirements"] = pruned
+                    mutated = True
+            # Editing a Draft invalidates any prior approval so approval strictly binds to the saved revision.
+            for key in ("approved_at", "approved_by", "approved_version_id"):
+                if key in prov:
+                    prov.pop(key, None)
+                    mutated = True
+            if mutated:
+                version.architect_provenance_json = prov
         self._database.commit()
         self._database.expire_all()
         return self.get(tree_id)
 
-    def replace_ready_configuration(self, tree_id: str, payload: TreeDraftPayload) -> TreeDetailRead:
+    def duplicate(self, tree_id: str, *, name: str | None = None, user: User | None = None) -> TreeDetailRead:
+        """Create an independent Draft copy of an existing Tree with fresh Agent IDs and remapped links."""
+        source = self._get_model(tree_id)
+        version = source.current_version
+        if version is None:
+            raise ResourceNotFoundError("Tree version not found")
+        id_map = {agent.id: str(uuid4()) for agent in version.agents}
+        copy_name = (name or f"{source.name} (Copy)").strip()[:160]
+        if not copy_name:
+            copy_name = "Duplicated Tree"
+        draft = TreeDraftPayload(
+            name=copy_name,
+            description=source.description,
+            template=source.template,
+            agents=[
+                AgentDraft(
+                    id=id_map[agent.id],
+                    agent_type=AgentType(agent.agent_type),
+                    name=agent.name,
+                    description=agent.description,
+                    parent_agent_id=id_map.get(agent.parent_agent_id) if agent.parent_agent_id else None,
+                    provider_connection_id=agent.provider_connection_id,
+                    model_id=agent.model_id,
+                    system_instruction=agent.system_instruction,
+                    capabilities=list(agent.capabilities_json or []),
+                    settings=self._remap_agent_settings(agent.settings_json, id_map),
+                )
+                for agent in version.agents
+            ],
+            trigger=(
+                TriggerDraft(
+                    trigger_type=version.trigger.trigger_type,
+                    config=dict(version.trigger.config_json or {}),
+                )
+                if version.trigger is not None
+                else None
+            ),
+            output=(
+                OutputDraft(
+                    output_type=version.output.output_type,
+                    delivery_type=version.output.delivery_type,
+                    config=dict(version.output.config_json or {}),
+                )
+                if version.output is not None
+                else None
+            ),
+            tool_assignments=[
+                ToolAssignmentDraft(
+                    agent_config_id=id_map[item.agent_config_id],
+                    tool_connection_id=item.tool_connection_id,
+                )
+                for item in version.tool_assignments
+                if item.agent_config_id in id_map
+            ],
+        )
+        remapped_template = self._remap_template_instance(version.template_instance_json, id_map)
+        return self.create(draft, template_instance=remapped_template, user=user)
+
+    def replace_ready_configuration(self, tree_id: str, payload: TreeDraftPayload, *,
+                                    user: User | None = None, as_draft: bool = False) -> TreeDetailRead:
         """Atomically replace a Ready configuration while retaining its prior version.
 
         Agent IDs are global primary keys, so the new version receives fresh IDs and
@@ -243,6 +332,7 @@ class TreeService:
         tree = self._get_model(tree_id)
         if tree.status != "ready" or tree.current_version.status != "ready":
             raise ResourceConflictError("Only a Ready Tree can use configuration replacement")
+        self._claim_edit(tree, payload)
         old_version = tree.current_version
         id_map = {agent.id: str(uuid4()) for agent in payload.agents}
         if len(id_map) != len(payload.agents):
@@ -262,22 +352,60 @@ class TreeService:
             version.template_instance_json = self._remap_template_instance(
                 old_version.template_instance_json, id_map,
             )
+            if old_version.architect_provenance_json is not None:
+                previous = old_version.architect_provenance_json
+                version.architect_provenance_json = {
+                    **previous, "agent_requirements": {id_map[key]: flags
+                        for key, flags in previous.get("agent_requirements", {}).items() if key in id_map},
+                }
             self._database.add(version)
             self._database.flush()
             tree.current_version = version
             self._write_version(tree, version, remapped)
             self._database.flush()
-            result = self._validate_version(version)
-            if not result.valid:
+            result = self._validate_for_approval(version, user)
+            if not result.valid and not as_draft:
                 raise ServiceError("Edited Tree is invalid: " + "; ".join(issue.message for issue in result.errors))
-            version.status = "ready"
-            tree.status = "ready"
+            tree.status = version.status = "draft" if as_draft else "ready"
+            if version.architect_provenance_json is not None:
+                provenance = {
+                    key: value for key, value in version.architect_provenance_json.items()
+                    if key not in {"approved_at", "approved_version_id", "approved_by", "review_state"}
+                }
+                version.architect_provenance_json = {
+                    **provenance,
+                    "review_state": "pending" if as_draft else "approved",
+                    **({} if as_draft else {
+                        "approved_at": datetime.now(timezone.utc).isoformat(),
+                        "approved_version_id": version.id,
+                        **({"approved_by": user.username} if user is not None else {}),
+                    }),
+                }
             self._database.commit()
         except Exception:
             self._database.rollback()
             raise
         self._database.expire_all()
         return self.get(tree_id)
+
+    def _claim_edit(self, tree: Tree, payload: TreeDraftPayload) -> None:
+        """CAS the Tree row before any destructive version replacement."""
+        if payload.expected_version_id is None and payload.expected_updated_at is None:
+            return  # Backward-compatible service/SDK callers.
+        statement = update(Tree).where(Tree.id == tree.id)
+        if payload.expected_version_id is not None:
+            statement = statement.where(Tree.current_version_id == payload.expected_version_id)
+        if payload.expected_updated_at is not None:
+            stamp = payload.expected_updated_at
+            if self._database.get_bind().dialect.name == "sqlite":
+                stamp = stamp.replace(tzinfo=None)
+            statement = statement.where(Tree.updated_at == stamp)
+        result = self._database.execute(statement.values(updated_at=datetime.now(timezone.utc))
+                                        .execution_options(synchronize_session=False))
+        if result.rowcount != 1:
+            self._database.rollback()
+            raise ResourceConflictError("Tree changed since it was loaded. Reload before saving; your edits were not applied.")
+        self._database.refresh(tree)
 
     @staticmethod
     def _agent_read(agent: AgentConfig) -> AgentRead:
@@ -308,6 +436,7 @@ class TreeService:
             ),
         )
         return TreeVersionRead(
+            architect_provenance=version.architect_provenance_json,
             id=version.id,
             tree_id=version.tree_id,
             version_number=version.version_number,
@@ -346,6 +475,7 @@ class TreeService:
             version_number=version.version_number if version else 0,
             managers_count=sum(agent.agent_type == "manager" for agent in agents),
             specialists_count=sum(agent.agent_type == "specialist" for agent in agents),
+            model_ids=sorted({agent.model_id for agent in agents if agent.model_id}, key=str.casefold),
             updated_at=tree.updated_at,
         )
 
@@ -382,7 +512,7 @@ class TreeService:
             raise ResourceNotFoundError("Tree version not found")
         return self._version_read(version)
 
-    def update(self, tree_id: str, payload: TreeUpdate) -> TreeDetailRead:
+    def update(self, tree_id: str, payload: TreeUpdate, *, user: User | None = None) -> TreeDetailRead:
         tree = self._get_model(tree_id)
         changes = payload.model_dump(exclude_unset=True)
         if "name" in changes:
@@ -395,7 +525,7 @@ class TreeService:
             if requested == "published":
                 raise ServiceError("Publishing is not implemented in this phase")
             if requested == "ready":
-                validation = self.validate(tree_id, mark_ready=True)
+                validation = self.validate(tree_id, mark_ready=True, user=user)
                 if not validation.valid:
                     raise ServiceError("Tree cannot become ready until validation passes")
                 return self.get(tree_id)
@@ -428,6 +558,8 @@ class TreeService:
         agent: AgentConfig,
         errors: list[ValidationIssue],
         step: str,
+        *,
+        requires_tools: bool,
     ) -> None:
         if not agent.provider_connection_id:
             self._issue(errors, step, "provider_required", f"{agent.name or 'Agent'} needs a provider", agent.id)
@@ -465,6 +597,11 @@ class TreeService:
             self._issue(errors, step, "model_role_not_qualified",
                         f"Model for {agent.name or 'Agent'} has not passed the required {agent.agent_type.title()} checks",
                         agent.id)
+        if requires_tools and (not provider_supports_tool_calling(provider.provider_type)
+                               or model is not None and model_disallows_tools(model)):
+            self._issue(errors, "tools", "provider_tool_incompatible",
+                        f"{agent.name or 'Agent'} uses a Tool that is not supported by the selected provider or model.",
+                        agent.id)
 
     def _validate_core_hierarchy(self, agents: Iterable[AgentConfig]) -> None:
         roots = [agent for agent in agents if agent.agent_type == "root"]
@@ -489,15 +626,102 @@ class TreeService:
                     capabilities=tuple(agent.capabilities_json or []),
                 ))
 
-    def validate(self, tree_id: str, *, mark_ready: bool = False) -> TreeValidationRead:
+    def _validate_for_approval(self, version: TreeVersion, user: User | None) -> TreeValidationRead:
+        from backend.services.architect_catalog import activation_issues
+        result = self._validate_version(version)
+        result.errors.extend(activation_issues(self._database, version, user))
+        result.valid = not result.errors
+        return result
+
+    def review_architect_draft(self, tree_id: str, user: User) -> TreeValidationRead:
+        version = self._get_model(tree_id).current_version
+        if version.architect_provenance_json is None:
+            raise ResourceNotFoundError("Architect draft not found")
+        return self._validate_for_approval(version, user)
+
+    def repair_architect_draft(self, tree_id: str, payload: ArchitectRepair, user: User) -> TreeDetailRead:
+        from backend.services.architect_catalog import available_catalog, choose_model, matches_model
+
+        tree = self._get_model(tree_id)
+        self._claim_edit(tree, TreeDraftPayload(name=tree.name, expected_version_id=str(payload.expected_version_id),
+                                                expected_updated_at=payload.expected_updated_at))
+        version = tree.current_version
+        self._ensure_draft(version)
+        provenance = version.architect_provenance_json
+        if provenance is None:
+            raise ResourceNotFoundError("Architect draft not found")
+        catalogue = available_catalog(self._database, user)
+        if not catalogue.can_view_models:
+            raise RunRequestError("ARCHITECT_MODEL_PERMISSION", "Provider and model management permission is required.", status_code=403)
+        requirements = {key: dict(flags) for key, flags in provenance.get("agent_requirements", {}).items()}
+        current_ids = {agent.id for agent in version.agents}
+        waivers = [(payload.waive_tool_requirements, "tools"), (payload.waive_streaming_requirements, "streaming")]
+        for ids, flag in waivers:
+            if any(agent_id not in current_ids or not requirements.get(agent_id, {}).get(flag) for agent_id in ids):
+                raise ResourceConflictError("Reload the current requirements before changing their scope.")
+            for agent_id in ids:
+                requirements[agent_id][flag] = False
+                if flag == "tools":
+                    requirements[agent_id].pop("tool_need", None)
+        assigned_tools = {item.agent_config_id for item in version.tool_assignments}
+        by_binding = {(model.provider_connection_id, model.model_id): model for model in catalogue.models}
+        if payload.resolve_missing_models:
+            for agent in version.agents:
+                flags = requirements.get(agent.id, {})
+                tools, streaming = agent.id in assigned_tools or flags.get("tools", False), flags.get("streaming", False)
+                existing = by_binding.get((agent.provider_connection_id, agent.model_id))
+                if existing and matches_model(existing, agent.agent_type, tools=tools, streaming=streaming):
+                    continue
+                candidate = choose_model(catalogue.models, agent.agent_type, tools=tools, streaming=streaming)
+                if candidate is None or (agent.provider_connection_id and agent.model_id and
+                        not matches_model(candidate, agent.agent_type, tools=tools, streaming=streaming)):
+                    continue
+                agent.provider_connection_id = candidate.provider_connection_id
+                agent.provider_identity_json = identity(self._database.get(ProviderConnection, candidate.provider_connection_id))
+                agent.model_id = candidate.model_id
+        version.architect_provenance_json = {**provenance, "agent_requirements": requirements}
+        if any(ids for ids, _ in waivers):
+            AuthService(self._database).event("architect_draft_scope_revised", user)
+        self._database.commit()
+        self._database.expire_all()
+        return self.get(tree_id)
+
+    def validate(self, tree_id: str, *, mark_ready: bool = False, user: User | None = None,
+                 require_architect: bool = False, expected_version_id: str | None = None,
+                 expected_updated_at: datetime | None = None) -> TreeValidationRead:
         tree = self._get_model(tree_id)
         version = tree.current_version
-        result = self._validate_version(version)
+        if require_architect and version.architect_provenance_json is None:
+            raise ResourceNotFoundError("Architect draft not found")
+        if mark_ready and version.architect_provenance_json is not None and not require_architect:
+            raise ResourceConflictError("Open the Architect draft review to approve the current version.")
+        claim_review = mark_ready and (expected_version_id is not None or expected_updated_at is not None)
+        if claim_review:
+            self._claim_edit(tree, TreeDraftPayload(name=tree.name, expected_version_id=expected_version_id,
+                                                    expected_updated_at=expected_updated_at))
+            version = tree.current_version
+        result = self._validate_for_approval(version, user) if mark_ready else self._validate_version(version)
         if mark_ready and result.valid:
             self._ensure_draft(version)
             tree.status = "ready"
             version.status = "ready"
+            if version.architect_provenance_json is not None and user is not None:
+                prov = dict(version.architect_provenance_json)
+                version.architect_provenance_json = {
+                    **prov,
+                    "approved_at": datetime.now(timezone.utc).isoformat(),
+                    "approved_by": user.username,
+                    "approved_version_id": version.id,
+                    "approved_revision": int(prov.get("draft_revision", 0)),
+                    "review_state": "approved",
+                }
+                if "learning" in version.architect_provenance_json:
+                    from backend.learning.store import record_approved_blueprint
+                    record_approved_blueprint(self._database, user, tree, version)
+                AuthService(self._database).event("architect_draft_approved", user)
             self._database.commit()
+        elif claim_review:
+            self._database.rollback()
         return result
 
     def preview_draft(self, payload: TreeDraftPayload, tree_id: str | None = None, *, template_instance: dict | None = None) -> TreeValidationRead:
@@ -536,13 +760,14 @@ class TreeService:
             self._issue(errors, "managers", "manager_required", "Tree must have at least one Manager")
 
         root_id = roots[0].id if len(roots) == 1 else None
+        tool_agents = {assignment.agent_config_id for assignment in version.tool_assignments}
         for agent in agents:
             step = "root" if agent.agent_type == "root" else "managers" if agent.agent_type == "manager" else "specialists"
             if not agent.name.strip():
                 self._issue(errors, step, "name_required", "Every Agent needs a name", agent.id)
             if not agent.capabilities_json:
                 self._issue(errors, step, "capability_required", f"{agent.name or 'Agent'} needs at least one capability", agent.id)
-            self._validate_provider(agent, errors, step)
+            self._validate_provider(agent, errors, step, requires_tools=agent.id in tool_agents)
             if agent.agent_type == "root" and agent.parent_agent_id is not None:
                 self._issue(errors, "root", "root_parent", "Root Agent cannot have a parent", agent.id)
             if agent.agent_type == "manager" and agent.parent_agent_id != root_id:
@@ -578,7 +803,6 @@ class TreeService:
                     specialist.id,
                 )
 
-        configs_by_id = {agent.id: agent for agent in agents}
         for assignment in version.tool_assignments:
             tool = self._database.get(ToolConnection, assignment.tool_connection_id)
             if tool is None or not tool.enabled or tool.status != "connected":
@@ -587,16 +811,6 @@ class TreeService:
                 isinstance(item, dict) and item.get("selected") for item in tool.discovered_tools_json or []
             ):
                 self._issue(errors, "tools", "mcp_tool_not_selected", "Assigned MCP connection needs a selected Tool", assignment.agent_config_id)
-
-            agent = configs_by_id.get(assignment.agent_config_id)
-            provider = (self._database.get(ProviderConnection, agent.provider_connection_id)
-                        if agent is not None and agent.provider_connection_id else None)
-            if provider is not None and not provider_supports_tool_calling(provider.provider_type):
-                self._issue(
-                    errors, "tools", "provider_tool_incompatible",
-                    f"{agent.name or 'Agent'} uses a Tool that is not supported by the selected provider.",
-                    agent.id,
-                )
 
         instance = version.template_instance_json
         if isinstance(instance, dict) and isinstance(instance.get("definition"), dict):

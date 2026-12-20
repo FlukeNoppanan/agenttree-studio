@@ -49,8 +49,11 @@ def qualification_traffic(provider_id, observer=None):
         if token.is_set():
             raise ExecutionCancelled("Qualification stopped")
     try:
+        from agenttree.core.execution_control import _active_execution_control, ExecutionControl
+        control = _active_execution_control.set(ExecutionControl(token))
         with traffic_context(workload="qualification", check=check, observer=observer):
             yield
     finally:
+        _active_execution_control.reset(control)
         with _lock:
             entry[1] -= 1

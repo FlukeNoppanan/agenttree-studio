@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 from threading import RLock
+from pathlib import Path
 
 from agenttree.core import ExecutionRuntime
 from agenttree.core.artifact_store import ArtifactStoreError, FileArtifactStore
-from agenttree.core.execution_store import TERMINAL
+from agenttree.core.execution_store import TERMINAL, SQLiteExecutionStore
 from agenttree.models import Task
 
 from backend.services.runtime_builder import RuntimeBundle
@@ -24,14 +25,18 @@ class ActiveExecution:
 class StudioAgentTreeRuntime:
     """Own Core workers and a bounded registry of active Studio Runs.
 
-    Studio persistence is authoritative. Core's in-memory store supplies live
-    execution semantics and transient output during this process lifetime.
+    Studio persistence is authoritative. Production hosts supply a durable Core
+    store; output deltas remain process-local and final artifacts are durable.
     """
 
     def __init__(self, *, max_workers: int = 4, max_pending: int = 32,
-                 max_active: int = 64) -> None:
+                 max_active: int = 64, store_path: str | Path | None = None) -> None:
         self._artifact_store = FileArtifactStore(settings.artifact_store_root)
-        self._runtime = ExecutionRuntime(
+        store = None
+        if store_path is not None:
+            Path(store_path).parent.mkdir(parents=True, exist_ok=True)
+            store = SQLiteExecutionStore(str(store_path))
+        self._runtime = ExecutionRuntime(store,
             max_workers=max_workers, max_pending=max_pending,
             artifact_store=self._artifact_store,
         )
@@ -86,18 +91,28 @@ class StudioAgentTreeRuntime:
         with self._lock:
             active = self._active.pop(run_id, None)
         if active is not None:
-            for client in active.bundle.mcp_clients:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+            active.bundle.close()
 
     def inspect_recoverable(self) -> tuple[str, ...]:
-        """In-memory Phase 8A executions are intentionally not restart-recoverable."""
-        return ()
+        return tuple(record.execution_id for record in self._runtime.store.list_recoverable())
 
-    def recover(self, run_id: str) -> None:
-        raise RuntimeError("Phase 8A process-local executions cannot be recovered after restart")
+    def recover(self, run_id: str, bundle: RuntimeBundle):
+        with self._lock:
+            if run_id in self._active:
+                raise ValueError("Run is already active")
+            self._evict_terminal()
+            if len(self._active) >= self._max_active:
+                raise RuntimeError("Studio active execution registry is full")
+            handle = self._runtime.recover(run_id, bundle.runtime)
+            self._active[run_id] = ActiveExecution(bundle, handle)
+            return handle
+
+    def has_record(self, run_id: str) -> bool:
+        try:
+            self._runtime.store.get(run_id)
+            return True
+        except KeyError:
+            return False
 
     def _evict_terminal(self) -> None:
         for run_id, active in tuple(self._active.items()):
@@ -107,26 +122,30 @@ class StudioAgentTreeRuntime:
     def shutdown(self) -> None:
         with self._lock:
             run_ids = tuple(self._active)
+        self._runtime.shutdown(timeout=5.0)
         for run_id in run_ids:
             self.release(run_id)
-        self._runtime.shutdown()
 
 
 _studio_runtime: StudioAgentTreeRuntime | None = None
 _singleton_lock = RLock()
 
 
-def get_studio_runtime() -> StudioAgentTreeRuntime:
+def get_studio_runtime(policy=None) -> StudioAgentTreeRuntime:
     global _studio_runtime
     with _singleton_lock:
         if _studio_runtime is None:
-            _studio_runtime = StudioAgentTreeRuntime()
+            limits = ({"max_workers":policy["run_workers"], "max_pending":policy["run_queue"],
+                       "max_active":max(64,policy["run_workers"]+policy["run_queue"])} if policy else {})
+            _studio_runtime = StudioAgentTreeRuntime(store_path=settings.execution_store_path, **limits)
         return _studio_runtime
 
 
-def shutdown_studio_runtime() -> None:
+def shutdown_studio_runtime(*, clear: bool = True) -> None:
     global _studio_runtime
     with _singleton_lock:
-        runtime, _studio_runtime = _studio_runtime, None
+        runtime = _studio_runtime
+        if clear:
+            _studio_runtime = None
     if runtime is not None:
         runtime.shutdown()

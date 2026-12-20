@@ -1,13 +1,13 @@
 """Cookie-authenticated Studio facade over the Public V2 Run services."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.api.public_v1 import accessible_tree
 from backend.api.public_v2 import (_async_stream, authorized_run, get_artifact,
                                    get_events, get_result, links, list_artifacts,
-                                   public_user, run_read)
+                                   public_user, run_read, stream_cursor)
 from backend.core.public_api import acquire_sse
 from backend.db.session import get_db
 from backend.schemas.public_api_v2 import (ArtifactList, CancelResponse, EventPage,
@@ -20,6 +20,12 @@ from backend.services.auth_service import AuthService
 router = APIRouter(prefix="/studio/runs", tags=["Studio live runs"])
 
 
+def _link_prefix(request: Request) -> str:
+    if request.url.path.startswith("/api/workspace/studio/runs"):
+        return "/api/workspace/studio/runs"
+    return "/api/studio/runs"
+
+
 @router.post("", status_code=202, response_model=RunAccepted)
 def submit(payload: RunSubmitRequest, request: Request,
            database: Session = Depends(get_db)) -> RunAccepted:
@@ -30,7 +36,8 @@ def submit(payload: RunSubmitRequest, request: Request,
     run = RunService(database).prepare(tree.id, InvocationRequest(
         input={"input": payload.input}, metadata=payload.metadata.model_dump(),
         execution_mode=payload.execution_mode,
-    ), invocation_source="studio_live", submitted_by_user_id=user.id)
+    ), invocation_source="studio_live", submitted_by_user_id=user.id,
+       timeout_seconds=payload.timeout_seconds)
     factory = sessionmaker(bind=database.get_bind(), autoflush=False, expire_on_commit=False)
     try:
         get_async_run_coordinator().submit(factory, run.id, timeout_seconds=payload.timeout_seconds)
@@ -39,12 +46,13 @@ def submit(payload: RunSubmitRequest, request: Request,
         raise HTTPException(503, "Run capacity is temporarily exhausted") from None
     return RunAccepted(execution_mode=payload.execution_mode, run_id=run.id, tree_id=tree.id,
                        tree_version_id=run.tree_version_id, status="queued",
-                       created_at=RunService._utc(run.created_at), links=links(run.id))
+                       created_at=RunService._utc(run.created_at), links=links(run.id, prefix=_link_prefix(request)))
 
 
 @router.get("/{run_id}", response_model=RunState)
 def status(run_id: str, request: Request, database: Session = Depends(get_db)) -> RunState:
-    return run_read(database, authorized_run(database, public_user(request, database), run_id))
+    return run_read(database, authorized_run(database, public_user(request, database), run_id),
+                    link_prefix=_link_prefix(request))
 
 
 @router.get("/{run_id}/events", response_model=EventPage)
@@ -59,14 +67,16 @@ def result(run_id: str, request: Request, database: Session = Depends(get_db)) -
 
 
 @router.get("/{run_id}/stream", response_class=StreamingResponse)
-def stream(run_id: str, request: Request, after: int = Query(0, ge=0),
-           database: Session = Depends(get_db)) -> StreamingResponse:
+def stream(run_id: str, request: Request, after: int | None = Query(default=None, ge=0),
+           database: Session = Depends(get_db),
+           last_event_id: str | None = Header(default=None, alias="Last-Event-ID")) -> StreamingResponse:
     authorized_run(database, public_user(request, database), run_id)
+    cursor = stream_cursor(after, last_event_id)
     identity = f"studio:{request.state.session_id}"
     if not acquire_sse(identity, limit=4):
         raise HTTPException(429, "Too many live connections")
     factory = sessionmaker(bind=database.get_bind(), autoflush=False, expire_on_commit=False)
-    return StreamingResponse(_async_stream(factory, run_id, after, identity),
+    return StreamingResponse(_async_stream(factory, run_id, cursor, identity),
         media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform",
                                           "X-Accel-Buffering": "no"})
 

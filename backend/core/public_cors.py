@@ -10,7 +10,7 @@ class PublicCORSMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope.get("path", "").startswith(("/api/v1/", "/api/v2/")):
+        if scope["type"] != "http" or not scope.get("path", "").startswith(("/api/v1/", "/api/v2/", "/api/public/v3/")):
             await self.app(scope, receive, send)
             return
         headers = {key.lower(): value.decode("latin1") for key, value in scope.get("headers", [])}
@@ -22,8 +22,9 @@ class PublicCORSMiddleware:
                 return
             await Response(status_code=204, headers={
                 "Access-Control-Allow-Origin": origin,
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-                "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-ID, Idempotency-Key, Last-Event-ID",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" if scope["path"].startswith("/api/public/v3/") else "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-ID, Idempotency-Key, Last-Event-ID"
+                + (", X-Content-SHA256" if scope["path"].startswith("/api/public/v3/") else ""),
                 "Access-Control-Max-Age": "600",
                 "Vary": "Origin",
             })(scope, receive, send)
@@ -35,6 +36,8 @@ class PublicCORSMiddleware:
                     (b"access-control-allow-origin", origin.encode("latin1")),
                     (b"vary", b"Origin"),
                 ])
+                if scope["path"].startswith("/api/public/v3/"):
+                    message["headers"].append((b"access-control-expose-headers", b"X-Request-ID, Retry-After"))
             await send(message)
 
         await self.app(scope, receive, send_cors)

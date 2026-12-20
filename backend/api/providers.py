@@ -98,8 +98,9 @@ def verify_provider_model(
     provider_id: str,
     payload: VerifyProviderModelRequest,
     database: Session = Depends(get_db),
+    force: bool = Query(default=True),
 ) -> ProviderModelVerificationResponse:
-    return ModelDiscoveryService(database).verify_model(provider_id, payload.model_id)
+    return ModelDiscoveryService(database).verify_model(provider_id, payload.model_id, force=force)
 
 
 @router.get("/{provider_id}/models", response_model=list[ProviderModelRead])
@@ -114,14 +115,48 @@ def list_provider_models(
 @router.post("/{provider_id}/qualification/start", status_code=status.HTTP_204_NO_CONTENT)
 def start_provider_qualification(provider_id: str, database: Session = Depends(get_db)):
     from backend.services.qualification_control import start_qualification
-    ProviderService(database).get_model(provider_id)
+    ProviderService(database).require_operational(provider_id)
     start_qualification(provider_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/{provider_id}/qualification/stop", status_code=status.HTTP_204_NO_CONTENT)
 def stop_provider_qualification(provider_id: str, database: Session = Depends(get_db)):
-    from backend.services.qualification_control import stop_qualification
+    from backend.services.qualification_jobs import cancel
     ProviderService(database).get_model(provider_id)
-    stop_qualification(provider_id)
+    cancel(database, provider_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{provider_id}/qualification/jobs", status_code=202)
+def background_verify(provider_id: str, payload: VerifyProviderModelRequest, request: Request,
+                      batch: bool = False, database: Session = Depends(get_db)):
+    from backend.services.qualification_jobs import submit
+    return submit(database, provider_id, current_user(request, database), payload.model_id, batch)
+
+
+@router.get("/{provider_id}/qualification/job")
+def qualification_progress(provider_id: str, database: Session = Depends(get_db)):
+    from backend.services.qualification_jobs import progress
+    return progress(database, provider_id)
+
+
+@router.post("/{provider_id}/qualification/onboard", status_code=202)
+def onboard(provider_id: str, request: Request, validate_connection: bool = True, database: Session = Depends(get_db)):
+    from backend.services.qualification_jobs import submit
+    return submit(database, provider_id, current_user(request, database), inventory_refresh=True,
+                  validate_connection=validate_connection)
+
+
+@router.post("/{provider_id}/qualification/pause", status_code=204)
+def pause(provider_id: str, database: Session = Depends(get_db)):
+    from backend.services.qualification_jobs import control
+    ProviderService(database).get_model(provider_id)
+    control(database, provider_id, pause=True)
+    return Response(status_code=204)
+
+
+@router.post("/{provider_id}/qualification/resume", status_code=202)
+def resume(provider_id: str, request: Request, database: Session = Depends(get_db)):
+    from backend.services.qualification_jobs import submit
+    return submit(database, provider_id, current_user(request, database), resume=True)

@@ -99,6 +99,8 @@ class RunState(BaseModel):
     artifact_count: int
     latest_event_sequence: int
     final_output: Any | None = None
+    partial_output: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    partial_delivery: dict[str, str] | None = Field(default=None, exclude_if=lambda value: value is None)
     links: RunLinks
 
 
@@ -126,6 +128,8 @@ class RunResult(BaseModel):
     run_id: str
     status: PublicRunStatus
     final_output: Any | None
+    partial_output: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    partial_delivery: dict[str, str] | None = Field(default=None, exclude_if=lambda value: value is None)
     final_status: str | None
     usage: dict[str, Any] | None
     metrics: dict[str, Any] | None

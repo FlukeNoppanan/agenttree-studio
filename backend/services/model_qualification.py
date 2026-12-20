@@ -53,7 +53,7 @@ class QualificationProvider(BaseProvider):
         return response
 
 
-def qualify_decisions(delegate, previous: dict | None = None) -> dict:
+def qualify_decisions(delegate, previous: dict | None = None, checkpoint=None) -> dict:
     provider = QualificationProvider(delegate)
     evidence = {"version": EVIDENCE_VERSION, "generation": "passed", "checks": {}, "roles": {}, "tool_calling": "not_tested"}
     # Delegation capability is a Deep-mode contract. A valid Fast direct answer
@@ -102,6 +102,8 @@ def qualify_decisions(delegate, previous: dict | None = None) -> dict:
         if isinstance(prior, dict) and prior.get("status") == "passed":
             evidence["checks"][name] = deepcopy(prior)
             continue
+        if checkpoint:
+            checkpoint(name, evidence)
         provider.observations.clear()
         events = []
         try:
@@ -139,4 +141,40 @@ def qualify_decisions(delegate, previous: dict | None = None) -> dict:
                 }
     for role, requirements in {"root": ["structured_output", "root_planning", "triage", "final_review"], "manager": ["structured_output", "decomposition", "manager_review"], "specialist": []}.items():
         evidence["roles"][role] = "passed" if all(evidence["checks"].get(name, {}).get("status") == "passed" for name in requirements) else "not_qualified"
+
+    # Separate bounded Tool Calling qualification: never blocks non-tool roles.
+    prior_tool_status = previous.get("tool_calling") if isinstance(previous, dict) and previous.get("version") == EVIDENCE_VERSION else None
+    if prior_tool_status == "passed":
+        evidence["tool_calling"] = "passed"
+    elif provider.capabilities.tool_calling is True and not any(
+        check.get("status") == "interrupted" for check in evidence["checks"].values()
+    ):
+        probe_tool = ({
+            "name": "ping_add",
+            "description": "Add two integers and return their sum.",
+            "parameters": {
+                "type": "object",
+                "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+                "required": ["a", "b"],
+                "additionalProperties": False,
+            },
+        },)
+        try:
+            tool_response = provider.generate(ProviderRequest(
+                prompt="Call the ping_add tool with a=2 and b=3. Do not answer without calling ping_add.",
+                tools=probe_tool,
+                tool_choice="auto",
+            ))
+            matched = any(
+                (call.get("function") if isinstance(call.get("function"), dict) else call).get("name") == "ping_add"
+                for call in (tool_response.tool_calls or ())
+                if isinstance(call, dict)
+            )
+            evidence["tool_calling"] = "passed" if matched else "unsupported"
+        except Exception as error:
+            from backend.services.model_discovery_service import _qualification_failure
+            status, _, _ = _qualification_failure(error)
+            evidence["tool_calling"] = "not_tested" if status == "transient_error" else "unsupported"
+    elif provider.capabilities.tool_calling is False:
+        evidence["tool_calling"] = "unsupported"
     return evidence

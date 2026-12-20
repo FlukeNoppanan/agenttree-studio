@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from sqlalchemy import select
+from backend.tools.managed_packages import PACKAGES, VERSION, package_configuration
+
 from sqlalchemy.orm import Session
 
 from backend.models.secret import Secret
@@ -51,7 +54,14 @@ class ToolCatalogService:
         if secret_id and self._database.get(Secret, secret_id) is None:
             raise ResourceNotFoundError("Secret not found")
 
-        if package_id == "web-api-request":
+        if package_id in PACKAGES:
+            supplied = payload.model_dump(exclude={"name", "description"})
+            defaults = ToolPackageSetupRequest().model_dump(exclude={"name", "description"})
+            if supplied != defaults:
+                raise ServiceError("Managed packages do not accept custom connection configuration")
+            configuration = package_configuration(package_id)
+            tool_type, transport = ToolType.MCP, MCPTransportType.STDIO
+        elif package_id == "web-api-request":
             if not payload.url:
                 raise ServiceError("An HTTP or HTTPS URL is required")
             if payload.auth_mode != "none" and not secret_id:
@@ -159,6 +169,33 @@ class ToolCatalogService:
             return ToolCatalogTestResponse(success=False, message=safe)
 
     def create(self, package_id: str, payload: ToolPackageSetupRequest) -> ToolTestResponse:
+        if package_id in PACKAGES:
+            service = ToolService(self._database, self._factory)
+            existing_tools = self._database.scalars(select(ToolConnection)).all()
+            for existing in existing_tools:
+                config = existing.config_json or {}
+                if config.get("catalog_package_id") == package_id and config.get("package_version") == VERSION:
+                    return ToolTestResponse(tool=service.get(existing.id), message="Tool package already added")
+            create = self._generated(package_id, payload)
+            names = {item.name for item in existing_tools}
+            base_name = create.name
+            suffix = 2
+            while create.name in names:
+                create = create.model_copy(update={"name": f"{base_name[:145]} ({suffix})"})
+                suffix += 1
+            tool = service.create(create)
+            try:
+                discovery = service.discover(tool.id)
+                record = self._database.get(ToolConnection, tool.id)
+                if not record.discovered_tools_json:
+                    raise ToolOperationError("Tool package did not expose any Tools")
+                record.discovered_tools_json = [{**item, "selected": True} for item in record.discovered_tools_json]
+                self._database.commit()
+                return ToolTestResponse(tool=service.get(tool.id), message="Tool package added and connected")
+            except Exception:
+                self._database.rollback()
+                service.delete(tool.id)
+                raise
         result = self.test(package_id, payload)
         if not result.success:
             raise ToolOperationError(result.message)

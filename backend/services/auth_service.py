@@ -9,11 +9,12 @@ from time import monotonic
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerifyMismatchError, VerificationError
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select, true
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.models.auth import ApiToken, SecurityEvent, User, UserPermission, UserSession, UserTreeAccess
 from backend.models.provider import ProviderConnection
+from backend.models.run import Run
 from backend.models.secret import Secret
 from backend.models.tool import ToolConnection
 from backend.models.tree import Tree
@@ -90,7 +91,7 @@ class AuthService:
     @staticmethod
     def read(user: User) -> UserRead:
         return UserRead(
-            id=user.id, username=user.username, is_admin=user.is_admin, is_primary_admin=user.is_primary_admin, is_active=user.is_active,
+            id=user.id, username=user.username, display_name=user.display_name, is_admin=user.is_admin, is_primary_admin=user.is_primary_admin, is_active=user.is_active,
             must_change_password=user.must_change_password,
             permissions=sorted(item.permission for item in user.permissions),
             allowed_tree_ids=sorted(item.tree_id for item in user.tree_grants),
@@ -158,7 +159,7 @@ class AuthService:
 
     def token_user(self, raw: str) -> User | None:
         resolved = self.resolve_token(raw)
-        return resolved[0] if resolved else None
+        return resolved[0] if resolved and resolved[1].conversation_scopes is None else None
 
     def resolve_token(self, raw: str) -> tuple[User, ApiToken] | None:
         if not raw.startswith("ats_") or len(raw) > 128:
@@ -288,9 +289,22 @@ class AuthService:
     @staticmethod
     def tree_access_filter(user: User, tree_id=Tree.id):
         """Resource scope only; callers must separately check action permission."""
+        private_to_others = select(Tree.id).where(
+            Tree.conversation_owner_id.is_not(None), Tree.conversation_owner_id != user.id,
+        ).correlate(None)
+        visibility = tree_id.not_in(private_to_others)
         if user.is_admin or user.tree_access_mode == "all":
-            return true()
-        return tree_id.in_(select(UserTreeAccess.tree_id).where(UserTreeAccess.user_id == user.id))
+            return visibility
+        return visibility & tree_id.in_(select(UserTreeAccess.tree_id).where(UserTreeAccess.user_id == user.id))
+
+    @staticmethod
+    def run_scope(user_id: str):
+        return or_(Run.metadata_json["_conversation_lifecycle_id"].as_string().is_(None),
+                   Run.submitted_by_user_id == user_id)
+
+    @staticmethod
+    def can_view_conversation_run(user_id: str, run: Run) -> bool:
+        return not (run.metadata_json or {}).get("_conversation_lifecycle_id") or run.submitted_by_user_id == user_id
 
     def can_access_tree(self, user: User, tree_id: str) -> bool:
         return self.db.scalar(select(Tree.id).where(
@@ -324,11 +338,12 @@ class AuthService:
         if not user.is_admin and user.tree_access_mode == "selected":
             self.db.add(UserTreeAccess(user_id=user.id, tree_id=tree_id))
 
-    def create_token(self, user: User, name: str) -> TokenCreated:
+    def create_token(self, user: User, name: str, conversation_scopes=()) -> TokenCreated:
         if not name.strip():
             raise HTTPException(422, "API key name is required")
         raw = "ats_" + token_urlsafe(48)
-        token = ApiToken(user_id=user.id, name=name.strip(), token_hash=digest(raw))
+        token = ApiToken(user_id=user.id, name=name.strip(), token_hash=digest(raw),
+                         conversation_scopes=sorted(set(conversation_scopes)) or None)
         self.db.add(token)
         self.event("api_token_created", user, user)
         self.db.commit()

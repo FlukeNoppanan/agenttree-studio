@@ -101,6 +101,8 @@ class ToolService:
         try:
             if tool.tool_type == "http_api":
                 self._factory.build_http(tool)
+            elif tool.tool_type == "builtin":
+                self._factory.build_builtin(tool)
             elif tool.tool_type == "mcp":
                 self._factory.create_mcp_client(tool)
             elif tool.tool_type == "artifact":
@@ -230,6 +232,13 @@ class ToolService:
                 ))
                 if not result.success:
                     raise ToolOperationError(result.error or "HTTP Tool test failed")
+            elif tool.tool_type == "builtin":
+                from backend.tools.builtin import BUILTIN_SPECS
+                kind = (tool.config_json or {}).get("builtin_kind", "")
+                sample = (tool.config_json or {}).get("test_arguments") or BUILTIN_SPECS.get(kind, {}).get("sample_arguments", {})
+                result = self._execute_core(tool, ToolExecuteRequest(arguments=sample))
+                if not result.success:
+                    raise ToolOperationError(result.error or "Built-in Tool test failed")
             elif tool.tool_type == "mcp":
                 client = self._factory.create_mcp_client(tool)
                 try:
@@ -312,6 +321,8 @@ class ToolService:
         try:
             if connection.tool_type == "http_api":
                 executable = self._factory.build_http(connection)
+            elif connection.tool_type == "builtin":
+                executable = self._factory.build_builtin(connection)
             else:
                 executable, client = self._mcp_tool(connection, payload.tool_name)
                 client.connect()

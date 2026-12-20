@@ -19,6 +19,7 @@ from backend.schemas.provider import (
     ProviderUpdate,
 )
 from backend.services.errors import ResourceConflictError, ResourceNotFoundError, ServiceError
+from backend.services.model_capabilities import RESERVED_TEST_MODELS
 
 
 class ProviderService:
@@ -81,10 +82,16 @@ class ProviderService:
         return model.qualification_status
 
     @staticmethod
+    def is_fixture_only(connection: ProviderConnection) -> bool:
+        return bool(connection.models) and all(model.model_id in RESERVED_TEST_MODELS for model in connection.models)
+
+    @staticmethod
     def serialize(connection: ProviderConnection) -> ProviderRead:
-        available = [m for m in connection.models if m.is_available]
+        quarantined = ProviderService.is_fixture_only(connection)
+        available = [m for m in connection.models if m.is_available and m.model_id not in RESERVED_TEST_MODELS]
         candidates = [m for m in available if m.generation_candidate]
         attempts = [(json.loads(m.metadata_json or "{}").get("qualification_attempt", {})) for m in candidates]
+        from backend.services.model_discovery_service import provider_qualification_retry_at
         pause = next((a.get("reason_code") for a in reversed(attempts) if a.get("status") == "pending" and a.get("scope") != "model"), None)
         return ProviderRead(
             id=connection.id,
@@ -92,15 +99,15 @@ class ProviderService:
             provider_type=connection.provider_type,
             secret_id=connection.secret_id,
             base_url=connection.base_url,
-            status=connection.status,
+            status="error" if quarantined else connection.status,
             last_checked_at=connection.last_checked_at,
-            last_error=connection.last_error,
+            last_error="Historical QA connection is quarantined." if quarantined else connection.last_error,
             models_count=sum(
-                1 for model in connection.models
-                if model.is_available and model.generation_candidate
+                1 for model in candidates
+                if model.generation_candidate
                 and ProviderService.model_status(model) == "qualified"
             ),
-            discovered_models_count=sum(1 for model in connection.models if model.is_available),
+            discovered_models_count=len(available),
             unavailable_models_count=sum(
                 1 for model in connection.models
                 if model.qualification_status == "unavailable"
@@ -115,19 +122,37 @@ class ProviderService:
             candidate_models_count=len(candidates),
             pending_rechecks_count=sum(a.get("status") == "pending" and m.qualification_status in {"qualified", "limited"} for m, a in zip(candidates, attempts)),
             qualification_pause_code=pause,
+            qualification_retry_at=provider_qualification_retry_at(candidates),
             created_at=connection.created_at,
             updated_at=connection.updated_at,
         )
 
     @staticmethod
     def serialize_model(model: ProviderModel) -> ProviderModelRead:
+        from agenttree.core.model_recovery import Candidate, circuits
+        from backend.services.model_presets import model_metadata
         metadata = json.loads(model.metadata_json) if model.metadata_json else None
+        connection = model.provider_connection
+        attempt = (metadata or {}).get("qualification_attempt", {})
+        circuit = circuits.health(Candidate(None, model.model_id, model.provider_connection_id, frozenset()))
+        if not model.is_available or not model.generation_candidate:
+            availability = "unavailable"
+        elif circuit != "closed":
+            availability = circuit
+        elif attempt.get("status") == "pending":
+            availability = "degraded"
+        elif model.qualification_status in {"qualified", "limited"}:
+            availability = "available"
+        else:
+            availability = "unknown"
         return ProviderModelRead(
             id=model.id,
             provider_connection_id=model.provider_connection_id,
             model_id=model.model_id,
             display_name=model.display_name,
             metadata=metadata,
+            availability=availability,
+            model_preset=model_metadata(connection.provider_type, model.model_id, metadata, model.discovered_at) if connection else None,
             is_available=model.is_available,
             generation_candidate=model.generation_candidate,
             qualification_status=ProviderService.model_status(model),
@@ -146,6 +171,14 @@ class ProviderService:
         )
         if connection is None:
             raise ResourceNotFoundError("Provider connection not found")
+        return connection
+
+    def require_operational(self, provider_id: str, *, allow_disabled: bool = False) -> ProviderConnection:
+        connection = self.get_model(provider_id)
+        if self.is_fixture_only(connection):
+            raise ResourceConflictError("Historical QA connection is quarantined.")
+        if connection.status == "disabled" and not allow_disabled:
+            raise ResourceConflictError("Provider is disabled. Enable it before testing or verifying models.")
         return connection
 
     def get(self, provider_id: str) -> ProviderRead:
@@ -172,7 +205,9 @@ class ProviderService:
         return self.get(connection.id)
 
     def update(self, provider_id: str, payload: ProviderUpdate) -> ProviderRead:
-        connection = self.get_model(provider_id)
+        self._database.scalar(select(ProviderConnection.id).where(
+            ProviderConnection.id == provider_id).with_for_update())
+        connection = self.require_operational(provider_id, allow_disabled=True)
         changes = payload.model_dump(exclude_unset=True)
         provider_type = changes.get("provider_type", connection.provider_type)
         if hasattr(provider_type, "value"):
@@ -196,10 +231,16 @@ class ProviderService:
         connection.secret_id = secret_id
         connection.base_url = base_url
         if configuration_changed:
-            connection.status = "not_configured"
+            if connection.status != "disabled":
+                connection.status = "not_configured"
             connection.last_checked_at = None
             connection.last_error = None
             connection.models.clear()
+        if changes.get("enabled") is False:
+            connection.status = "disabled"
+        elif changes.get("enabled") is True and connection.status == "disabled":
+            connection.status = "not_configured"
+            connection.last_error = None
         self._database.commit()
         return self.get(connection.id)
 
@@ -225,11 +266,13 @@ class ProviderService:
         self, provider_id: str, *, include_unusable: bool = False,
     ) -> list[ProviderModelRead]:
         connection = self.get_model(provider_id)
+        if connection.status == "disabled" and not include_unusable:
+            return []
         return [
             self.serialize_model(model)
             for model in sorted(connection.models, key=lambda item: item.model_id.casefold())
             if include_unusable or (
-                model.is_available
+                model.model_id not in RESERVED_TEST_MODELS and model.is_available
                 and model.generation_candidate
                 and ProviderService.model_status(model) in {"qualified", "limited"}
             )
