@@ -1596,8 +1596,10 @@ def run_multistage_generation(
             stage2_system = (
                 "You are Stage 2 (Agent Definition) of AgentTree's Multi-Stage Team Architect. "
                 "Return ONLY valid JSON matching Stage2AgentBatchOutput for the exact keys in agents_to_define. "
-                "Each agent needs concise system instructions, concrete review responsibility, ASCII capability IDs "
-                "(e.g. 'network-design'), input_contract, output_contract, and model_requirement. "
+                "Each agent needs concise system instructions, concrete review responsibility, domain-accurate lowercase "
+                "ASCII capability IDs matching ONLY the brief's actual domain (format: '<domain-specific-action-slug>'; "
+                "derive every capability slug directly from this brief's objective and role—never copy unrelated example "
+                "domains), input_contract, output_contract, and model_requirement. "
                 "Coordination, planning, drafting, coding as text, and review do NOT require Tools. "
                 "Set tool_need to null unless the brief explicitly calls for an external operation. Use an exact brief_excerpt when required. "
                 "Set streaming_excerpt to null unless the brief explicitly requests live streaming. "
@@ -1876,12 +1878,14 @@ def run_multistage_generation(
                 else None
             )
 
+        from backend.services.team_pipeline import brief_forbids_external_tools
         agent_definitions = build_agent_definitions(blueprint_obj, agent_contracts, model_registry_entries)
         assignments, missing_caps = assign_capabilities_skills_tools(
             agent_definitions=agent_definitions,
             tool_registry=real_tool_registry,
             skill_registry=real_skill_registry,
             knowledge_package=knowledge_package,
+            no_external_tools=brief_forbids_external_tools(brief),
         )
         state.resource_assignments = {k: v.model_dump(mode="json") for k, v in assignments.items()}
         _update_stage(
@@ -1933,6 +1937,7 @@ def run_multistage_generation(
             assignments=assignments,
             dag=dag,
             tool_registry=real_tool_registry,
+            brief=brief,
         )
         design = assemble_team_design(blueprint_obj, agent_contracts)
         ta._validate_design(design, max_agents, tools_map, brief)

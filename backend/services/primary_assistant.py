@@ -57,13 +57,17 @@ For "Compare these schedules but stay within my weekly time limit" without that 
 {"route":"CLARIFICATION_REQUIRED","reason":"missing_user_input","requirements":{"objective":"Compare the schedules","deliverables":["Comparison"],"missing_information":["constraints"]},"questions":[{"field":"constraints","prompt":"How much time is available per week?","kind":"free_text"}]}.
 
 For task decisions, extract the objective, deliverables, constraints, and other relevant
-specification fields. Include [] for constraints when none apply. Use missing_information
+specification fields. Include [] for constraints when none apply. Always preserve explicit
+team-size, role-count, or hierarchy constraints (such as "1 Root, 1 Manager, 1 Specialist",
+"รวม 3 ตัวพอดี", or "ไม่เกิน 4 คน") verbatim in constraints. Use missing_information
 only for essential unresolved user decisions. Mark missing or incomplete required files with
 input_documents. Record contradictory user requirements in conflicts using their concrete alternatives,
-including the timing or subject that conflicts. Every question must map to missing_information or
+including the timing, count, or role rule that conflicts; whenever reason is "conflicting_constraints",
+conflicts MUST be non-empty. Every question must map to missing_information or
 explicitly ask the user which recorded conflict alternative to follow. Do not ask users to supply
 specialized knowledge that an authorized Architect can research. Ask only about material gaps,
-in the user's language. Keep existing answers unless superseded and never repeat asked fields.
+strictly in the user's language (if current_message is in Thai, set language to "ไทย" and write
+questions and conflicts in Thai). Keep existing answers unless superseded and never repeat asked fields.
 An explicitly unspecified limit is missing information even when a task has clear deliverables.
 For example, if work must fit an unknown time limit, set missing_information to ["constraints"]
 and ask for the allowed time. Treat "ต้องจัดกิจกรรมในวันอังคาร แต่ต้องเว้นวันอังคาร"

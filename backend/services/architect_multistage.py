@@ -1404,6 +1404,44 @@ def blueprint_repair_feedback(bp: Stage1BlueprintOutput, errors: list[str], max_
     }, ensure_ascii=False)
 
 
+_OFF_DOMAIN_CAPABILITY_RULES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
+    (
+        frozenset({
+            "network-design",
+            "network-architecture",
+            "network-engineering",
+            "network-configuration",
+            "firewall-configuration",
+            "router-configuration",
+            "vlan-design",
+            "bgp-routing",
+        }),
+        re.compile(
+            r"\b(?:network|networking|router|switch|firewall|vlan|subnet|bgp|ospf|tcp|udp|dns|dhcp|vpn|wan|lan|cisco|mikrotik|infrastructure|server|datacenter|ipsec)\b"
+            r"|เครือข่าย|เราเตอร์|สวิตช์|ไฟร์วอลล์|เซิร์ฟเวอร์|โครงสร้างพื้นฐานเครือข่าย",
+            re.I,
+        ),
+    ),
+)
+
+
+def off_domain_capabilities(capabilities: list[str] | tuple[str, ...], brief: str) -> list[str]:
+    """Return any known boilerplate domain capabilities that have no grounding in the brief."""
+    if not brief or not capabilities:
+        return []
+    flagged: list[str] = []
+    for raw_cap in capabilities:
+        try:
+            norm = normalize_capability(raw_cap)
+        except ValueError:
+            continue
+        for slugs, domain_pattern in _OFF_DOMAIN_CAPABILITY_RULES:
+            if norm in slugs and not domain_pattern.search(brief):
+                if norm not in flagged:
+                    flagged.append(norm)
+    return flagged
+
+
 def validate_agent_contract(
     contract: Stage2AgentContract,
     *,
@@ -1417,6 +1455,11 @@ def validate_agent_contract(
             normalize_capability(cap)
         except ValueError:
             errors.append(f"Agent '{contract.key}' has invalid capability '{cap}'. Use ASCII letters/digits.")
+    for bad_cap in off_domain_capabilities(contract.capabilities, normalized_brief):
+        errors.append(
+            f"Agent '{contract.key}' has off-domain boilerplate capability '{bad_cap}' unrelated to the brief. "
+            "Use lowercase ASCII capability IDs derived strictly from the brief's actual domain and role."
+        )
     tool_ids = [t.tool_id for t in contract.tools]
     if len(set(tool_ids)) != len(tool_ids) or any(tid not in allowed_tool_ids for tid in tool_ids):
         errors.append(f"Agent '{contract.key}' references unknown or duplicate tool_id.")
