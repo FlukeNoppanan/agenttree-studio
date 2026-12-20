@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter, Route, Routes } from "react-router-dom"
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AuthProvider, ProtectedRoute } from "@/auth"
 import i18n from "@/i18n"
@@ -13,12 +13,18 @@ const member: StudioUser = { id: "u1", username: "member", is_admin: false, is_p
   must_change_password: false, permissions: ["use_trees"], allowed_tree_ids: ["tree-1"], tree_access_mode: "selected",
   created_at: "2026-01-01", updated_at: "2026-01-01", last_login_at: null }
 
+function ChatEntry() {
+  const { pathname, search, hash } = useLocation()
+  return <p>{pathname}{search}{hash}</p>
+}
+
 function renderRoutes(start = "/") {
   return render(<AuthProvider><MemoryRouter initialEntries={[start]}><Routes>
     <Route path="login" element={<LoginPage />} />
     <Route path="change-password" element={<ChangePasswordPage />} />
     <Route element={<ProtectedRoute />}><Route path="account" element={<AccountPage />} /></Route>
-    <Route element={<ProtectedRoute />}><Route path="/" element={<><Sidebar /><AppTopbar /><p>Studio content</p></>} /></Route>
+    <Route element={<ProtectedRoute />}><Route path="chat" element={<ChatEntry />} /></Route>
+    <Route element={<ProtectedRoute />}><Route path="/" element={<><Sidebar expanded /><AppTopbar /><p>Studio content</p></>} /></Route>
     <Route element={<ProtectedRoute permission="manage_secrets" />}><Route path="secrets" element={<p>Secret content</p>} /></Route>
   </Routes></MemoryRouter></AuthProvider>)
 }
@@ -64,6 +70,18 @@ describe("Studio authentication UI", () => {
     expect(screen.queryByText("Secrets")).not.toBeInTheDocument()
   })
 
+  it("returns to the requested Chat-first layout after signing in", async () => {
+    vi.spyOn(api, "me").mockRejectedValue(new Error("401"))
+    vi.spyOn(api, "login").mockResolvedValue(member)
+    const entry = "/chat?layout=chat-first#studio-main"
+    renderRoutes(entry)
+    await screen.findByRole("button", { name: "Sign In" })
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "member" } })
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "valid" } })
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }))
+    expect(await screen.findByText(entry)).toBeInTheDocument()
+  })
+
   it("denies an inaccessible route and shows User Management to Admin", async () => {
     vi.spyOn(api, "me").mockResolvedValue(member)
     renderRoutes("/secrets")
@@ -100,9 +118,14 @@ describe("Studio authentication UI", () => {
     vi.spyOn(api, "me").mockResolvedValue(member)
     vi.spyOn(api, "account").mockResolvedValue({ user: member, session_expires_at: null, allowed_trees: [{ id: "tree-1", name: "Allowed" }], active_token_count: 0 })
     render(<AuthProvider><MemoryRouter><AccountPage /></MemoryRouter></AuthProvider>)
-    fireEvent.click(await screen.findByRole("tab", { name: "สิทธิ์เข้าถึง Tree" }))
+    fireEvent.click(await screen.findByRole("tab", { name: "สิทธิ์การเข้าถึง" }))
     expect(await screen.findByText("Allowed")).toBeInTheDocument()
     expect(screen.queryByText("Hidden")).not.toBeInTheDocument()
     expect(screen.getByRole("heading", { name: "บัญชีของฉัน" })).toBeInTheDocument()
   })
+})
+
+
+it("refreshes permissions when returning after an administrator changes access",async()=>{
+ await i18n.changeLanguage("en");const me=vi.spyOn(api,"me").mockResolvedValueOnce(member).mockResolvedValue({...member,permissions:["use_trees","manage_trees_agents"]});renderRoutes();await screen.findByText("Studio content");expect(screen.queryByRole("link",{name:"Teams"})).not.toBeInTheDocument();fireEvent.focus(window);await waitFor(()=>expect(screen.getByRole("link",{name:"Teams"})).toBeInTheDocument());expect(me).toHaveBeenCalledTimes(2)
 })

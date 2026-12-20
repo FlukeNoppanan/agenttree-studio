@@ -22,10 +22,11 @@ it("explains Providers and opens the existing connection dialog", async () => {
  expect(screen.getByRole("dialog")).toBeInTheDocument()
  expect(screen.getByRole("link", { name: "Save Provider credentials in Secrets" })).toHaveAttribute("href", "/secrets")
 })
-it("recommends Templates while preserving the Blank Tree action", async () => {
+it("offers one creation entry on an empty Teams Library", async () => {
  mount(<TreeListPage />); await screen.findByText("You don’t have any Trees yet")
- expect(screen.getByRole("button", { name: "Create Blank Tree" })).toBeInTheDocument()
- fireEvent.click(screen.getByRole("button", { name: "Create from Template" }))
+ fireEvent.click(screen.getByRole("button", { name: "Create Team" }))
+ expect(screen.getByRole("menuitem", { name: /Visual Builder/ })).toBeVisible()
+ fireEvent.click(screen.getByRole("menuitem", { name: /Browse Templates/ }))
  expect(screen.getByTestId("location")).toHaveTextContent("/templates")
 })
 it("explains optional Tools and returns to the existing Catalog", async () => {

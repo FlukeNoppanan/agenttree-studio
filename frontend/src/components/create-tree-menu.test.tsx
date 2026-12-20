@@ -10,28 +10,31 @@ function mount() {
     { path: '/', element: <><CreateTreeMenu /><button>Outside</button></> },
     { path: '/trees/new/visual', element: <p>Builder directly</p> },
     { path: '/trees/new/advanced', element: <p>Wizard directly</p> },
+    { path: '/trees/new/architect', element: <p>Architect directly</p> },
+    { path: '/templates', element: <p>Templates directly</p> },
   ])
   render(<RouterProvider router={router} />)
   return router
 }
 it('opens a keyboard menu and Escape restores trigger focus without navigation', async () => {
-  const router = mount(), trigger = screen.getByRole('button', { name: /Create Tree/ })
+  const router = mount(), trigger = screen.getByRole('button', { name: /Create Team/ })
   trigger.focus(); fireEvent.keyDown(trigger, { key: 'ArrowDown' })
-  await waitFor(() => expect(screen.getByRole('menuitem', { name: /Visual Builder/ })).toHaveFocus())
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: /AI Team Architect/ })).toHaveFocus())
   fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
-  expect(screen.getByRole('menuitem', { name: /Guided Wizard/ })).toHaveFocus()
+  expect(screen.getByRole('menuitem', { name: /Visual Builder/ })).toHaveFocus()
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
   expect(trigger).toHaveFocus(); expect(screen.queryByRole('menu')).not.toBeInTheDocument()
   expect(router.state.location.pathname).toBe('/')
 })
-it.each([['Visual Builder', '/trees/new/visual'], ['Guided Wizard', '/trees/new/advanced']])('routes %s directly without an intermediate selector', (label, path) => {
-  const router = mount(); fireEvent.click(screen.getByRole('button', { name: /Create Tree/ }))
+it.each([['AI Team Architect', '/trees/new/architect'], ['Visual Builder', '/trees/new/visual'], ['Guided Wizard', '/trees/new/advanced'], ['Browse Templates', '/templates']])('routes %s directly without an intermediate selector', (label, path) => {
+  const router = mount(); fireEvent.click(screen.getByRole('button', { name: /Create Team/ }))
   fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(label) }))
   expect(router.state.location.pathname).toBe(path)
+  expect(router.state.location.search).toBe(path === '/templates' ? '' : '?from=home')
 })
 it('dismisses on outside pointer and keeps Thai technical labels', async () => {
   await i18n.changeLanguage('th'); mount()
-  fireEvent.click(screen.getByRole('button', { name: /Tree/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'สร้างทีม' }))
   expect(screen.getByRole('menuitem', { name: /Visual Builder/ })).toHaveTextContent('Canvas')
   expect(screen.getByRole('menuitem', { name: /Guided Wizard/ })).toBeVisible()
   fireEvent.pointerDown(screen.getByRole('button', { name: 'Outside' }))

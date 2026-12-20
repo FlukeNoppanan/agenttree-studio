@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, type Secret } from "@/lib/api"
+import { api, type ResourceDependencies, type Secret } from "@/lib/api"
 
 function formatDate(value: string, language: string) {
   return new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value))
@@ -35,6 +35,11 @@ export function SecretsPage() {
   const [secretType, setSecretType] = useState("api_key")
   const [value, setValue] = useState("")
   const [notice, setNotice] = useState<{ tone: "success" | "error"; message: string } | null>(null)
+  const [inspected, setInspected] = useState<Secret | null>(null)
+  const [references, setReferences] = useState<ResourceDependencies | null>(null)
+  const [detailError, setDetailError] = useState(false)
+  const [editValue, setEditValue] = useState(false)
+  const [query, setQuery] = useState("")
   const [deletingSecret, setDeletingSecret] = useState<Secret | null>(null)
 
   const loadSecrets = useCallback(async () => {
@@ -49,6 +54,34 @@ export function SecretsPage() {
   }, [t])
 
   useEffect(() => { void loadSecrets() }, [loadSecrets])
+
+  useEffect(() => {
+    if (!inspected) return
+    let active = true
+    setReferences(null)
+    setDetailError(false)
+    void api.getSecretDependencies(inspected.id).then(result => { if (active) setReferences(result) })
+      .catch(() => { if (active) setDetailError(true) })
+    return () => { active = false }
+  }, [inspected])
+
+  async function replaceValue(event: FormEvent) {
+    event.preventDefault()
+    if (!inspected || !references || saving || !value.trim()) return
+    setSaving(true)
+    try {
+      const updated = await api.replaceSecret(inspected.id, value, inspected.updated_at)
+      setSecrets(items => items.map(item => item.id === updated.id ? updated : item))
+      setEditValue(false)
+      setInspected(updated)
+      setNotice({ tone: "success", message: t("globalProduct.secretUpdated") })
+    } catch {
+      setNotice({ tone: "error", message: t("adminPolish.secretSaveError") })
+    } finally {
+      setValue("")
+      setSaving(false)
+    }
+  }
 
   function resetForm() {
     setName("")
@@ -81,13 +114,17 @@ export function SecretsPage() {
   return (
     <div className="operational-page space-y-5">
       <PageHeader
-        title={t("secrets.title")}
+        title={t("globalProduct.vault")}
         description={t("secrets.description")}
         action={<Button onClick={() => setDialogOpen(true)}><Plus className="size-4" />{t("secrets.add")}</Button>}
       />
 
       <div className="flex items-start gap-2 border-l-2 border-border-strong pl-3 text-sm text-muted-foreground"><LockKeyhole className="mt-0.5 size-4 shrink-0" /><p>{t("adminPolish.secretSafety")}</p></div>
 
+      {!loading && secrets.length > 0 && <div className="product-toolbar">
+        <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
+          placeholder={t("globalProduct.findSecret")} aria-label={t("globalProduct.findSecret")} />
+      </div>}
       {notice ? <Notice {...notice} onDismiss={() => setNotice(null)} /> : null}
 
       {loading ? (
@@ -105,15 +142,17 @@ export function SecretsPage() {
           <Table aria-label={t("secrets.title")}>
             <TableHeader><TableRow>
               <TableHead>{t("uiCopy.name")}</TableHead><TableHead>{t("uiCopy.type")}</TableHead><TableHead>{t("uiCopy.maskedValue")}</TableHead>
-              <TableHead>{t("uiCopy.created")}</TableHead><TableHead className="text-right">{t("uiCopy.actions")}</TableHead>
+              <TableHead>{t("uiCopy.created")}</TableHead><TableHead>{t("globalProduct.updated")}</TableHead><TableHead className="text-right">{t("uiCopy.actions")}</TableHead>
             </TableRow></TableHeader>
             <TableBody>
-              {secrets.map((secret) => (
+              {secrets.filter(secret => `${secret.name} ${secret.secret_type}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map((secret) => (
                 <TableRow key={secret.id}>
-                  <TableCell className="font-medium"><span className="flex items-center gap-2"><KeyRound className="size-3.5 shrink-0 text-muted-foreground" />{secret.name}</span></TableCell>
+                  <TableCell className="font-medium"><button type="button" className="flex items-center gap-2 text-start hover:underline" onClick={() => {setEditValue(false); setValue(""); setInspected(secret)}}>
+                    <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />{secret.name}</button></TableCell>
                   <TableCell className="text-muted-foreground">{secret.secret_type}</TableCell>
                   <TableCell><code className="rounded bg-muted px-2 py-1 text-xs">{secret.masked_value}</code></TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">{formatDate(secret.created_at, i18n.language)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-muted-foreground">{formatDate(secret.updated_at, i18n.language)}</TableCell>
                   <TableCell className="text-right">
                     <Button variant="ghost" size="icon" onClick={() => setDeletingSecret(secret)} title={t("adminPolish.deleteSecret")} className="text-destructive hover:text-destructive">
                       <Trash2 className="size-4" /><span className="sr-only">{t("uiCopy.delete")}</span>
@@ -126,6 +165,27 @@ export function SecretsPage() {
         </div>
       )}
 
+      <Dialog open={Boolean(inspected)} onOpenChange={open => { if (!open && !saving) { setInspected(null); setEditValue(false); setValue("") } }}>
+        {inspected && <DialogContent><DialogHeader>
+          <DialogTitle>{inspected.name}</DialogTitle><DialogDescription>{t("globalProduct.vaultHelp")}</DialogDescription>
+        </DialogHeader>
+        <dl className="product-metrics">
+          <div><dt>{t("uiCopy.type")}</dt><dd>{inspected.secret_type}</dd></div>
+          <div><dt>{t("globalProduct.updated")}</dt><dd>{formatDate(inspected.updated_at, i18n.language)}</dd></div>
+        </dl>
+        <h3 className="product-section-title mt-3">{t("globalProduct.references")}</h3>
+        {detailError ? <p role="alert">{t("errors.network")}</p> : !references ? <p role="status">{t("common.loading")}</p> :
+          references.dependencies.length ? <ul className="product-result-list">{references.dependencies.map((item, index) =>
+            <li key={index}>{item.name}</li>)}</ul> : <p>{t("globalProduct.noReferences")}</p>}
+        {editValue ? <form onSubmit={replaceValue} className="space-y-3">
+          <p className="product-muted">{t("globalProduct.rotationImpact")}</p>
+          <Label htmlFor="secret-new-value">{t("uiCopy.value")}</Label><Input id="secret-new-value" type="password" required
+            autoComplete="new-password" value={value} onChange={event => setValue(event.target.value)} />
+          <DialogFooter><Button type="button" variant="outline" onClick={() => { setEditValue(false); setValue("") }}>{t("common.cancel")}</Button>
+            <Button type="submit" disabled={saving || !value.trim()}>{t("globalProduct.replaceSecret")}</Button></DialogFooter>
+        </form> : <DialogFooter><Button variant="outline" disabled={!references} onClick={() => setEditValue(true)}>{t("globalProduct.replaceSecret")}</Button></DialogFooter>}
+        </DialogContent>}
+      </Dialog>
       <Dialog open={dialogOpen} onOpenChange={changeDialog}>
         <DialogContent>
           <DialogHeader>

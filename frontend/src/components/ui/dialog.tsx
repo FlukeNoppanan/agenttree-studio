@@ -1,3 +1,4 @@
+import { TechnologyArt } from "@/components/technology/technology-art"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 import type { ComponentProps } from "react"
@@ -13,14 +14,15 @@ function DialogContent({ className, children, overlayClassName, ...props }: Comp
   const { t } = useTranslation()
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-sidebar/55 data-[state=closed]:animate-out data-[state=open]:animate-in", overlayClassName)} />
+      <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-sidebar/55 motion-dialog-overlay", overlayClassName)} />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-elevated p-5 text-card-foreground shadow-[var(--shadow-lifted)] outline-none sm:p-6",
+          "motion-dialog fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-elevated p-5 text-card-foreground shadow-[var(--shadow-lifted)] outline-none sm:p-6",
           className,
         )}
         {...props}
       >
+        <TechnologyArt kind="circuit" location="context-panel" className="tech-modal-decoration" />
         {children}
         <DialogPrimitive.Close className="absolute right-4 top-4 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
           <X className="size-4" />

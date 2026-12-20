@@ -1,9 +1,12 @@
+import { SignatureField } from "@/components/motion/signature-field"
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Plus,
   Play,
   Save,
+  Sparkles,
   Trash2,
   Wrench,
 } from "lucide-react"
@@ -28,6 +31,7 @@ import {
 } from "@/components/tree/types"
 import { ValidationPanel } from "@/components/tree/validation-panel"
 import { WizardStepper } from "@/components/tree/wizard-stepper"
+import { creationBack, creationUrl, readCreationOrigin } from "@/lib/creation-navigation"
 import { Notice } from "@/components/notice"
 import { ToolStatusBadge } from "@/components/tools/tool-status-badge"
 import { Button } from "@/components/ui/button"
@@ -53,17 +57,23 @@ type Editor =
   | null
 
 export function TreeWizard() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const isThai = i18n.language.startsWith("th")
   const { treeId } = useParams()
   const [searchParams] = useSearchParams()
   const targetAgentId = searchParams.get("agent")
+  const origin = readCreationOrigin(searchParams, treeId)
+  const back = creationBack(origin, treeId)
   const navigate = useNavigate()
   const [state, setState] = useState<WizardState>(emptyWizard)
   const [step, setStep] = useState(0)
   const [managerCursor, setManagerCursor] = useState(0)
   const [providers, setProviders] = useState<ProviderConnection[]>([])
   const [tools, setTools] = useState<ToolConnection[]>([])
+  const [savePrecondition, setSavePrecondition] = useState<{ expected_version_id?: string; expected_updated_at?: string }>({})
   const [currentTreeId, setCurrentTreeId] = useState<string | null>(treeId ?? null)
+  const [loadedTree, setLoadedTree] = useState<TreeDetail | null>(null)
+  const [architectReviewed, setArchitectReviewed] = useState(false)
   const [loading, setLoading] = useState(Boolean(treeId))
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
@@ -73,6 +83,10 @@ export function TreeWizard() {
   const [runnableTree, setRunnableTree] = useState<TreeDetail | null>(null)
   const [testOpen, setTestOpen] = useState(false)
   const [notice, setNotice] = useState<{ tone: "success" | "error"; message: string } | null>(null)
+
+  const isArchitectDraft = Boolean(
+    loadedTree && loadedTree.status === "draft" && loadedTree.version?.architect_provenance,
+  )
 
   useEffect(() => {
     let active = true
@@ -86,9 +100,12 @@ export function TreeWizard() {
       setTools(toolItems)
       if (tree) {
         const loaded = wizardFromTree(tree)
+        setLoadedTree(tree)
         setState(loaded)
         setCurrentTreeId(tree.id)
+        setSavePrecondition({ expected_version_id: tree.current_version_id, expected_updated_at: tree.updated_at })
         setEditingReady(tree.status === "ready")
+        if (tree.status === "ready") setRunnableTree(tree)
         if (targetAgentId === loaded.root.id) setStep(1)
         loaded.managers.forEach((manager, managerIndex) => {
           if (targetAgentId === manager.agent.id) {
@@ -121,6 +138,7 @@ export function TreeWizard() {
     setState(mutator)
     setDirty(true)
     setValidation(null)
+    setArchitectReviewed(false)
   }
 
   async function saveDraft(showFeedback = true) {
@@ -131,15 +149,28 @@ export function TreeWizard() {
     }
     setSaving(true)
     try {
-      const payload = wizardPayload(state)
+      const payload = { ...wizardPayload(state), ...savePrecondition }
       const saved = currentTreeId
         ? editingReady ? await api.replaceReadyTree(currentTreeId, payload) : await api.saveTreeDraft(currentTreeId, payload)
         : await api.createTree(payload)
       setCurrentTreeId(saved.id)
-      if (editingReady) setState(wizardFromTree(saved))
+      setLoadedTree(saved)
+      setEditingReady(saved.status === "ready")
+      setSavePrecondition({ expected_version_id: saved.current_version_id, expected_updated_at: saved.updated_at })
+      if (editingReady || saved.status === "ready") {
+        setState(wizardFromTree(saved))
+        setRunnableTree(saved)
+      }
       setDirty(false)
-      if (!currentTreeId) navigate(`/trees/${saved.id}/edit`, { replace: true })
-      if (showFeedback) setNotice({ tone: "success", message: editingReady ? "Ready Tree updated and validated." : "Draft saved." })
+      if (!currentTreeId) navigate(creationUrl(`/trees/${saved.id}/edit`, origin ?? "teams"), { replace: true })
+      if (showFeedback) {
+        setNotice({
+          tone: "success",
+          message: editingReady
+            ? (isThai ? "บันทึกและตรวจสอบการแก้ไขทีม Ready เรียบร้อยแล้ว" : "Ready Tree updated and validated.")
+            : (isThai ? "บันทึกฉบับร่างลงฐานข้อมูลเรียบร้อยแล้ว (สถานะยังเป็น Draft จนกว่าจะอนุมัติ Ready)" : "Draft saved to database (status remains Draft until approved Ready)."),
+        })
+      }
       return saved
     } catch (error) {
       setNotice({ tone: "error", message: error instanceof Error ? error.message : "Unable to save draft" })
@@ -152,23 +183,60 @@ export function TreeWizard() {
   async function validate(markReady: boolean) {
     const saved = await saveDraft(false)
     if (!saved) return
+    const savedIsArchitectDraft = saved.status === "draft" && Boolean(saved.version?.architect_provenance)
+    setSaving(true)
     try {
-      const result = await api.validateTree(saved.id, markReady && !editingReady)
+      let result: TreeValidation
+      if (savedIsArchitectDraft) {
+        if (markReady) {
+          // Approve the exact freshly-saved Architect Draft revision directly (avoids dead-end 409)
+          result = await api.approveArchitectDraft(saved)
+        } else {
+          result = await api.reviewArchitectDraft(saved.id)
+        }
+      } else {
+        result = await api.validateTree(saved.id, markReady && !editingReady)
+      }
       setValidation(result)
-      if (result.valid) setRunnableTree(saved)
       if (result.valid && markReady) {
+        const refreshed = await api.getTree(saved.id)
+        setLoadedTree(refreshed)
+        setEditingReady(refreshed.status === "ready")
+        setSavePrecondition({ expected_version_id: refreshed.current_version_id, expected_updated_at: refreshed.updated_at })
+        setRunnableTree(refreshed)
         setNotice({ tone: "success", message: t("playground.ready") })
-        navigate(`/trees/${saved.id}`)
+        navigate(`/trees/${refreshed.id}`)
       } else if (result.valid) {
-        setNotice({ tone: "success", message: t("integrationPolish.configurationValid") })
+        setRunnableTree(saved)
+        setNotice({
+          tone: "success",
+          message: savedIsArchitectDraft
+            ? (isThai ? "ตรวจสอบฉบับร่างผ่านแล้ว — ยืนยันการตรวจสอบด้านล่างเพื่ออนุมัติและตั้งเป็น Ready" : "Draft validation passed — confirm review below to approve and mark Ready.")
+            : t("integrationPolish.configurationValid"),
+        })
+      } else {
+        setNotice({
+          tone: "error",
+          message: isThai
+            ? `พบรายการที่ต้องแก้ไขก่อนตั้ง Ready (${result.errors.length} รายการ)`
+            : `Fix ${result.errors.length} validation issue(s) before marking Ready.`,
+        })
       }
     } catch (error) {
       setNotice({ tone: "error", message: error instanceof Error ? error.message : "Validation failed" })
+    } finally {
+      setSaving(false)
     }
   }
 
+  async function openFullArchitectReview() {
+    const target = dirty ? await saveDraft(false) : loadedTree
+    if (!target) return
+    navigate(creationUrl("/trees/new/architect", origin ?? "team", { draft: target.id }))
+  }
+
   function cancel() {
-    if (!dirty || window.confirm("Leave this wizard? Unsaved changes will be lost.")) navigate("/trees")
+    if (!dirty || window.confirm(t("phase4.leaveWizard"))) navigate(back.path, { replace: true })
   }
 
   function saveEditor() {
@@ -202,16 +270,16 @@ export function TreeWizard() {
   if (loading) return <div className="space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-96 w-full" /></div>
 
   return (
-    <div className="space-y-7">
-      <div className="flex flex-col gap-5 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
+    <div className="studio-wizard space-y-7">
+      <div className="studio-wizard-header">
         <div className="relative"><p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">{t("wizard.builder")} · {t("wizardV2.stepCount", { current: step + 1, total: steps.length })}</p><h1 className="mt-2 text-3xl font-semibold tracking-tight">{t(currentTreeId ? "wizard.edit" : "wizard.create")}</h1><p className="mt-2 max-w-xl text-sm text-muted-foreground">{t("wizard.description")}</p></div>
-        <div className="relative flex gap-2"><Button variant="outline" onClick={cancel}>{t("common.cancel")}</Button><Button onClick={() => void saveDraft()} disabled={saving}><Save className="size-4" />{saving ? t("wizard.saving") : editingReady ? t("treeV3.saveChanges") : t("wizard.saveDraft")}</Button></div>
+        <div className="relative flex gap-2"><Button variant="outline" onClick={cancel}><ArrowLeft className="size-4" />{t(back.label)}</Button><Button onClick={() => void saveDraft()} disabled={saving}><Save className="size-4" />{saving ? t("wizard.saving") : editingReady ? t("treeV3.saveChanges") : t("wizard.saveDraft")}</Button></div>
       </div>
-      {!currentTreeId && <div className="rounded-lg border border-border bg-card p-4"><p className="text-sm text-muted-foreground">{t("onboarding.templatesHelp")}</p><Button variant="outline" className="mt-3" onClick={() => { if (!dirty || window.confirm("Leave this wizard? Unsaved changes will be lost.")) navigate("/templates") }}>{t("onboarding.fromTemplate")}</Button></div>}
+      {!currentTreeId && <div className="rounded-lg border border-border bg-card p-4"><p className="text-sm text-muted-foreground">{t("onboarding.templatesHelp")}</p><Button variant="outline" className="mt-3" onClick={() => { if (!dirty || window.confirm(t("phase4.leaveWizard"))) navigate("/templates") }}>{t("onboarding.fromTemplate")}</Button></div>}
       {notice ? <Notice {...notice} onDismiss={() => setNotice(null)} /> : null}
+      <div className="orbit-wizard-workspace tech-section"><SignatureField scene="guidance" /><aside aria-label={t("wizard.builder")}>
       <WizardStepper steps={(t("wizard.steps", { returnObjects: true }) as string[])} current={step} onSelect={setStep} />
-
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_19rem]"><Card className="min-w-0 overflow-hidden">
+      </aside><div className="orbit-wizard-content"><Card className="min-w-0 overflow-hidden">
         <CardHeader className="border-b border-border/70 bg-muted/25"><CardTitle>{(t("wizard.steps", { returnObjects: true }) as string[])[step]}</CardTitle><CardDescription>{(t("designV3.steps", { returnObjects: true }) as string[])[step]}</CardDescription></CardHeader>
         <CardContent>
           {step === 0 ? <GeneralStep state={state} update={update} /> : null}
@@ -219,9 +287,67 @@ export function TreeWizard() {
           {step === 2 ? <ManagersStep state={state} update={update} openEditor={setEditor} /> : null}
           {step === 3 ? <SpecialistsStep state={state} update={update} managerCursor={managerCursor} setManagerCursor={setManagerCursor} openEditor={setEditor} /> : null}
           {step === 4 ? <ToolsStep agents={allAssignableAgents} tools={tools} updateAgent={(agent) => update((current) => ({ ...current, root: current.root.id === agent.id ? agent : current.root, managers: current.managers.map((manager) => manager.agent.id === agent.id ? { ...manager, agent } : { ...manager, specialists: manager.specialists.map((specialist) => specialist.id === agent.id ? agent : specialist) }) }))} /> : null}
-          {step === 5 ? <div className="space-y-6"><TreeSummary state={state} providers={providers} tools={tools} /><ValidationPanel validation={validation} /><div className="flex flex-wrap justify-end gap-3">{validation?.valid && runnableTree ? <Button variant="outline" onClick={() => setTestOpen(true)}><Play className="size-4" />{t("uiCopy.testRun")}</Button> : null}{!editingReady ? <Button variant="outline" onClick={() => void validate(false)} disabled={saving}>{t("uiCopy.validateDraft")}</Button> : null}<Button onClick={() => void validate(true)} disabled={saving}>{editingReady ? t("treeV3.validateSave") : t("integrationPolish.markReady")}</Button></div></div> : null}
+          {step === 5 ? <div className="space-y-6">
+            <TreeSummary state={state} providers={providers} tools={tools} />
+            <div className="rounded-lg border border-border bg-muted/25 p-4 text-sm space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong>
+                  {editingReady
+                    ? (isThai ? "สถานะปัจจุบัน: Ready (พร้อมเรียกใช้งานจริง)" : "Current State: Ready (Executable)")
+                    : isArchitectDraft
+                      ? (isThai ? "สถานะปัจจุบัน: Draft — ต้องอนุมัติ Architect Draft ก่อนตั้ง Ready" : "Current State: Draft — Architect Review & Approval Required")
+                      : (isThai ? "สถานะปัจจุบัน: Draft (ฉบับร่าง)" : "Current State: Draft")}
+                </strong>
+                {loadedTree && <span className="text-xs text-muted-foreground">v{loadedTree.version_number}{dirty ? (isThai ? " · มีการแก้ไขที่ยังไม่บันทึก" : " · unsaved changes") : ""}</span>}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {isArchitectDraft
+                  ? (isThai
+                    ? "ปุ่ม 'บันทึกฉบับร่าง' จะบันทึกการแก้ไขลงฐานข้อมูลโดยยังไม่เปิดใช้งานจริง ส่วน 'อนุมัติและตั้งเป็น Ready' จะบันทึก ตรวจสอบ และอนุมัติเวอร์ชันปัจจุบันให้พร้อม Run ทันที"
+                    : "'Save Draft' persists edits without activating the team. 'Approve & Mark Ready' saves, validates, and approves the current revision for live Runtime execution.")
+                  : (isThai
+                    ? "ปุ่ม 'บันทึกฉบับร่าง' จะบันทึกการแก้ไขลงฐานข้อมูลโดยไม่เปลี่ยนสถานะเป็น Ready ส่วน 'ตั้งเป็น Ready' จะตรวจสอบความพร้อมทุกข้อและเปิดให้เรียกใช้งานจริง"
+                    : "'Save Draft' saves your work to the database without marking Ready. 'Mark Ready' runs full readiness validation and activates the team for execution.")}
+              </p>
+              {isArchitectDraft && (
+                <label className="mt-2 flex items-start gap-2 pt-2 border-t border-border/60 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-1 accent-[var(--primary)]"
+                    checked={architectReviewed}
+                    disabled={saving}
+                    onChange={(e) => setArchitectReviewed(e.target.checked)}
+                  />
+                  <span>
+                    {isThai
+                      ? "ฉันได้ตรวจสอบโครงสร้างทีม, โมเดล, และรายการ Tools ของเวอร์ชันปัจจุบันแล้ว และยืนยันการอนุมัติให้เป็น Ready"
+                      : "I have reviewed the current version's team hierarchy, models, and tool assignments and approve marking it Ready."}
+                  </span>
+                </label>
+              )}
+            </div>
+            <ValidationPanel validation={validation} />
+            <div className="flex flex-wrap justify-end gap-3">
+              {validation?.valid && runnableTree && runnableTree.status === "ready" ? <Button variant="outline" onClick={() => setTestOpen(true)}><Play className="size-4" />{t("uiCopy.testRun")}</Button> : null}
+              {!editingReady ? <Button variant="outline" onClick={() => void validate(false)} disabled={saving}>{t("uiCopy.validateDraft")}</Button> : null}
+              {isArchitectDraft ? (
+                <>
+                  <Button variant="outline" onClick={() => void openFullArchitectReview()} disabled={saving}>
+                    <Sparkles className="size-4" />
+                    {isThai ? "เปิดหน้า Architect Draft Review" : t("architect.reviewDraft")}
+                  </Button>
+                  <Button onClick={() => void validate(true)} disabled={saving || !architectReviewed}>
+                    <Check className="size-4" />
+                    {isThai ? "อนุมัติและตั้งเป็น Ready" : "Approve & Mark Ready"}
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={() => void validate(true)} disabled={saving}>{editingReady ? t("treeV3.validateSave") : t("integrationPolish.markReady")}</Button>
+              )}
+            </div>
+          </div> : null}
         </CardContent>
-      </Card><aside className="hidden xl:block"><TreeStructurePreview state={state} /></aside></div>
+      </Card><aside className="orbit-wizard-preview"><TreeStructurePreview state={state} /></aside></div></div>
 
       <div className="flex justify-between border-t border-border pt-5"><Button variant="outline" disabled={step === 0} onClick={() => setStep((current) => Math.max(0, current - 1))}><ArrowLeft className="size-4" />{t("wizard.back")}</Button><Button disabled={step === steps.length - 1} onClick={() => setStep((current) => Math.min(steps.length - 1, current + 1))}>{t("wizard.next")}<ArrowRight className="size-4" /></Button></div>
 

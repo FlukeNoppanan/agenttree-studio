@@ -1,3 +1,4 @@
+import { IntelligenceCore } from "@/components/intelligence-core"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { ArrowRight, KeyRound, Network } from "lucide-react"
@@ -30,7 +31,7 @@ export function GettingStartedPage() {
   <div className="guide-layout">
    <nav aria-label={t("productGuide.contents")} className="guide-nav"><p>{t("productGuide.contents")}</p><a href="#quick-start">Quick Start</a>{sections.map((key,index) => <a key={key} href={"#guide-" + key}><span>{String(index+1).padStart(2,"0")}</span>{t("productGuide.sections." + key + ".title")}</a>)}</nav>
    <article className="min-w-0">
-    <section className="guide-intro"><Network className="size-6 text-primary" /><p className="mt-3 text-sm font-semibold">BUILD → TEST → UNDERSTAND → INTEGRATE</p><p className="mt-2 text-sm text-muted-foreground">{t("productGuide.flow")}</p><div className="mt-4"><GettingStarted summaryOnly /></div></section>
+    <section className="guide-intro orbit-guide-intro"><IntelligenceCore variant="hero" size={160} active={false} /><Network className="size-6 text-primary" /><p className="mt-3 text-sm font-semibold">BUILD → TEST → UNDERSTAND → INTEGRATE</p><p className="mt-2 text-sm text-muted-foreground">{t("productGuide.flow")}</p><div className="mt-4"><GettingStarted summaryOnly /></div></section>
     <details id="quick-start" className="guide-quick"><summary><strong>{t("productGuide.quick")}</strong><span className="block mt-1 text-xs text-muted-foreground">{t("productGuide.quickHelp")}</span></summary><div className="mt-5"><GettingStarted expanded /></div></details>
     {sections.map((key,index) => <section key={key} id={"guide-" + key} className="guide-section">
       <header className="flex items-baseline gap-3"><span className="font-mono text-xs text-primary">{String(index+1).padStart(2,"0")}</span><h2>{t("productGuide.sections." + key + ".title")}</h2></header>

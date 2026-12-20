@@ -1,9 +1,15 @@
+import { SantaHat } from "@/components/christmas/winter-art"
+import { TechnologyArt } from "@/components/technology/technology-art"
 import {
   Boxes,
+  MessageCircle,
+  Grid3X3,
   BrainCircuit,
-  FileText,
+  Menu,
+  X,
   Gauge,
   KeyRound,
+  LayoutTemplate,
   Network,
   PlaySquare,
   ScrollText,
@@ -13,10 +19,11 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react"
-import { NavLink } from "react-router-dom"
+import { useRef } from "react"
+import { Link, NavLink, useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 
-import { AgentTreeLogoIcon } from "@/components/agenttree-mark"
+import { IntelligenceCore } from "@/components/intelligence-core"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/auth"
 import type { Permission } from "@/lib/api"
@@ -36,112 +43,107 @@ interface NavGroup {
 }
 
 const navigation: NavGroup[] = [
-  { items: [{ label: "nav.dashboard", href: "/", icon: Gauge }] },
   {
     label: "nav.workspace",
     items: [
-      { label: "nav.trees", href: "/trees", icon: Network, permission: "manage_trees_agents" },
+      { label: "nav.dashboard", href: "/", icon: Grid3X3 },
+      { label: "nav.chat", href: "/chat", icon: MessageCircle },
+      { label: "refinement.teamLibrary", href: "/trees", icon: Network, permission: "manage_trees_agents" },
       { label: "nav.runs", href: "/executions", icon: PlaySquare, permission: "view_executions" },
-      { label: "nav.templates", href: "/templates", icon: Boxes, permission: "manage_trees_agents" },
+      { label: "nav.apps", href: "/apps", icon: Boxes },
+      { label: "nav.templates", href: "/templates", icon: LayoutTemplate, permission: "manage_trees_agents" },
+      { label: "nav.learning", href: "/learning", icon: BrainCircuit, permission: "manage_trees_agents" },
     ],
   },
   {
     label: "nav.resources",
     items: [
-      { label: "nav.providers", href: "/providers", icon: Sparkles, permission: "manage_providers_models" },
       { label: "nav.tools", href: "/tools", icon: Wrench, permission: "manage_tools_mcp" },
       { label: "nav.secrets", href: "/secrets", icon: KeyRound, permission: "manage_secrets" },
     ],
   },
   {
-    label: "nav.intelligence",
-    items: [{ label: "nav.learning", href: "/learning", icon: BrainCircuit, badge: "nav.comingSoon" }],
+    label: "refinement.infrastructure",
+    items: [
+      { label: "nav.providers", href: "/providers", icon: Sparkles, permission: "manage_providers_models" },
+      { label: "nav.systemHealth", href: "/system-health", icon: Gauge, admin: true },
+    ],
   },
   {
-    label: "nav.monitoring",
+    label: "nav.administration",
     items: [
-      { label: "nav.executionTrace", href: "/execution-trace", icon: ScrollText, permission: "view_executions" },
+      { label: "nav.settings", href: "/settings", icon: Settings, admin: true },
+      { label: "auth.users", href: "/users", icon: Users, admin: true },
       { label: "audit.title", href: "/security-events", icon: ScrollText, admin: true },
     ],
   },
-  { label: "auth.admin", items: [{ label: "auth.users", href: "/users", icon: Users, admin: true }, { label: "nav.settings", href: "/settings", icon: Settings, admin: true }] },
 ]
 
-function Logo() {
-  const { t } = useTranslation()
+function Logo({ subtitle }: { subtitle?: string }) {
   return (
-    <div className="flex items-center gap-3">
-      <div className="grid size-8 place-items-center rounded-xl brand-emblem">
-        <AgentTreeLogoIcon className="size-6" />
+    <div className="studio-logo">
+      <div className="studio-logo-icon"><SantaHat />
+        <IntelligenceCore variant="chat" size={28} active={false} />
       </div>
-      <div>
-        <p className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--sidebar-foreground)]">AgentTree Studio</p>
-        <p className="mt-0.5 max-w-40 truncate text-[11px] text-[var(--sidebar-muted)]">{t("app.tagline")}</p>
-      </div>
+      <span className="studio-nav-text"><strong>AgentTree</strong><small>{subtitle ?? "Studio"}</small></span>
     </div>
   )
 }
 
-function NavigationLink({ item, mobile = false }: { item: NavItem; mobile?: boolean }) {
+function NavigationLink({ item }: { item: NavItem }) {
   const { t } = useTranslation()
+  const { pathname } = useLocation()
+  const homeActive = item.href === "/" && ["/", "/dashboard", "/workspace"].includes(pathname)
   const Icon = item.icon
   return (
     <NavLink
       to={item.href}
       end={item.href === "/"}
+      aria-current={homeActive ? "page" : undefined}
+      aria-label={item.badge ? `${t(item.label)} · ${t(item.badge)}` : t(item.label)}
       className={({ isActive }) =>
         cn(
-          "group flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-[color,background-color,box-shadow]",
-          mobile && "shrink-0 border border-[var(--sidebar-border)] py-2",
-          isActive
-            ? "bg-[var(--sidebar-active)] text-[var(--sidebar-foreground)] shadow-[inset_3px_0_0_var(--primary)]"
-            : "text-[var(--sidebar-muted)] hover:bg-[var(--sidebar-hover)] hover:text-[var(--sidebar-foreground)]",
+          "studio-nav-link orbit-nav-link",
+          (isActive || homeActive)
+            ? "studio-nav-active"
+            : "",
         )
       }
     >
-      <Icon className="size-4 shrink-0 transition-transform " />
-      {t(item.label)}
-      {item.badge ? <span className="ml-auto rounded-full border border-primary/30 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-primary">{t(item.badge)}</span> : null}
+      <Icon aria-hidden="true" className="size-4 shrink-0" />
+      <span className="studio-nav-text">{t(item.label)}</span>
+      {item.badge ? <span className="studio-nav-note">{t(item.badge)}</span> : null}
     </NavLink>
   )
 }
 
-export function Sidebar() {
+export function Sidebar({ expanded = false, onToggle }: { expanded?: boolean; onToggle?: () => void }) {
   const { t } = useTranslation()
   const { user, can } = useAuth()
-  const visible = navigation.map(group => ({ ...group, items: group.items.filter(item => (!item.admin || user?.is_admin) && (!item.permission || can(item.permission))) })).filter(group => group.items.length)
-  return (
-    <>
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-[var(--sidebar-width)] flex-col overflow-hidden border-r border-sidebar-border bg-sidebar lg:flex">
-        <div className="relative flex h-[var(--app-topbar-height)] items-center border-b border-sidebar-border/80 px-5">
-          <Logo />
-        </div>
-        <nav aria-label={t("integrationPolish.navigation")} className="relative flex-1 space-y-4 overflow-y-auto px-3 py-4">
-          {visible.map((group, index) => (
-            <div key={group.label ?? index}>
-              {group.label ? (
-                <p className="mb-2 px-3 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--sidebar-muted)]">
-                  {t(group.label)}
-                </p>
-              ) : null}
-              <div className="space-y-1">
-                {group.items.map((item) => <NavigationLink key={item.href} item={item} />)}
-              </div>
-            </div>
-          ))}
-        </nav>
-        <div className="relative space-y-3 border-t border-sidebar-border/80 bg-sidebar px-5 py-4">
-          <div className="flex items-center justify-between"><div className="flex items-center gap-2 text-xs text-[var(--sidebar-muted)]"><FileText className="size-3.5" />{t("app.version")}</div></div>
-        </div>
-      </aside>
+  const switcher = useRef<HTMLButtonElement>(null)
+  const visible = navigation
+    .map(group => ({ ...group, items: group.items.filter(item => (!item.admin || user?.is_admin) && (!item.permission || can(item.permission))) }))
+    .filter(group => group.items.length)
+  const Trigger = expanded ? X : Menu
+  const toggleLabel = t(expanded ? "refinement.collapseNavigation" : "refinement.expandNavigation")
 
-      <div className="border-b border-sidebar-border bg-sidebar lg:hidden">
-        <nav aria-label={t("integrationPolish.navigation")} className="flex gap-2 overflow-x-auto px-4 py-2 [scrollbar-width:none]">
-          {visible.flatMap((group) => group.items).map((item) => (
-            <NavigationLink key={item.href} item={item} mobile />
-          ))}
-        </nav>
+  return (
+    <nav aria-label={t("integrationPolish.navigation")} id="studio-navigation" className="approved-rail" data-expanded={expanded}
+      onKeyDown={event => { if (expanded && event.key === "Escape") { onToggle?.(); switcher.current?.focus() } }}>
+      <Link to="/" className="approved-brand orbit-brand" aria-label="AgentTree Studio"><Logo subtitle={t("app.tagline")} /><TechnologyArt kind="neural" location="sidebar-brand" className="tech-brand-field" ambient /></Link>
+      <div className="approved-rail-links" id="studio-rail-links">
+        {visible.map((group,index) => (
+          <div className="approved-rail-group" key={group.label ?? index}>
+            {group.label && <p>{t(group.label)}</p>}
+            <div>{group.items.map(item => <NavigationLink key={item.href} item={item} />)}</div>
+          </div>
+        ))}
       </div>
-    </>
+      <TechnologyArt kind="circuit" location="sidebar-footer" className="tech-rail-mark" ambient />
+      <button className="orbit-directory-button approved-rail-toggle" ref={switcher} type="button" aria-expanded={expanded}
+        aria-label={toggleLabel} title={toggleLabel} aria-controls="studio-rail-links" onClick={onToggle}>
+        <Trigger aria-hidden="true" className="size-4" /><span>{toggleLabel}</span>
+      </button>
+    </nav>
   )
 }

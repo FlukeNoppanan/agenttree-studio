@@ -27,6 +27,7 @@ describe("Live Run console", () => {
     vi.spyOn(api, "getLiveArtifacts").mockResolvedValue({ artifacts: [] })
     vi.spyOn(api, "getLiveEvents").mockResolvedValue({ events: [{ sequence: 1, type: "execution.started", agent_id: "root", agent_name: "Root", payload: {}, created_at: stamp }], next_after: 1, has_more: false })
     vi.spyOn(api, "getTree").mockResolvedValue(null as never)
+    vi.spyOn(api, "getRun").mockRejectedValue(new Error("Fixture has no persisted detail"))
     vi.mocked(openRunStream).mockReturnValue(vi.fn())
   })
 
@@ -66,15 +67,25 @@ describe("Live Run console", () => {
     await waitFor(() => expect(api.cancelLiveRun).toHaveBeenCalledTimes(1))
     expect(await screen.findByText("Cancellation requested. Waiting for the runtime to stop.")).toBeInTheDocument()
   })
-  it("shows a partial final result and preserves committed artifacts after refresh", async () => {
+  it("labels a reviewed partial result and keeps its failed run status", async () => {
+    vi.mocked(api.getLiveRun).mockResolvedValue({ ...running, status: "failed", final_status: "partial", finished_at: stamp,
+      partial_output: "Reviewed findings", partial_delivery: { limitations: "Verification remains", stop_reason: "revision_budget" } })
+    mount()
+    expect(await screen.findByText("Reviewed partial result")).toBeVisible()
+    expect(screen.getByText("Reviewed findings")).toBeVisible()
+    expect(screen.getByText("Verification remains")).toBeVisible()
+    expect(screen.getByText("Failed")).toBeVisible()
+  })
+
+  it("renders a historical result and committed artifacts as Completed", async () => {
     vi.mocked(api.getLiveRun).mockResolvedValue({ ...running, status: "completed", final_status: "partial", final_output: "Root answer" })
     vi.spyOn(api, "getLiveResult").mockResolvedValue({ final_output: "Root answer", final_status: "partial" })
     vi.mocked(api.getLiveArtifacts).mockResolvedValue({ artifacts: [artifact] })
     mount()
     expect(await screen.findByText("Root answer")).toBeInTheDocument()
-    expect(screen.getByText("Partial")).toBeInTheDocument()
-    expect(screen.queryByText("Completed")).not.toBeInTheDocument()
-    expect(screen.getByText(/Some branches failed/)).toBeInTheDocument()
+    expect(screen.getByText("Completed")).toBeInTheDocument()
+    expect(screen.queryByText("Partial")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Some branches failed/)).not.toBeInTheDocument()
     expect(screen.getByText("fix.patch")).toBeInTheDocument()
     expect(openRunStream).not.toHaveBeenCalled()
   })
@@ -84,16 +95,19 @@ describe("Live Run console", () => {
     mount()
     expect(await screen.findByText("Completed")).toBeInTheDocument()
     expect(await screen.findByText("Final answer")).toBeInTheDocument()
+    await waitFor(() => expect(api.getRun).toHaveBeenCalledTimes(1))
+    expect(api.getLiveRun).toHaveBeenCalledTimes(1)
+    expect(api.getLiveArtifacts).toHaveBeenCalledTimes(1)
   })
-  it("shows explicit repair notice without hiding its trace event or upgrading a partial result", async () => {
+  it("shows repair evidence alongside the completed lifecycle", async () => {
     vi.mocked(api.getLiveRun).mockResolvedValue({ ...running, status: "completed", final_status: "partial", final_output: "Recovered answer" })
     vi.spyOn(api, "getLiveResult").mockResolvedValue({ final_output: "Recovered answer", final_status: "partial" })
     vi.mocked(api.getLiveEvents).mockResolvedValue({ events: [{ sequence: 1, type: "structured_decision.repair.succeeded", agent_id: "root", agent_name: "Root", payload: {}, created_at: stamp }], next_after: 1, has_more: false })
     mount()
     expect(await screen.findByText(i18n.t("integrationPolish.recoveryNotice"))).toBeInTheDocument()
     expect(screen.getByText("Structured decision repair succeeded")).toBeInTheDocument()
-    expect(screen.getByText("Partial")).toBeInTheDocument()
-    expect(screen.queryByText("Completed")).not.toBeInTheDocument()
+    expect(screen.getByText("Completed")).toBeInTheDocument()
+    expect(screen.queryByText("Partial")).not.toBeInTheDocument()
   })
   it("shows a safe provider failure category and numeric usage without raw response text", async () => {
     vi.mocked(api.getLiveRun).mockResolvedValue({ ...running, status: "failed", final_status: "failed",

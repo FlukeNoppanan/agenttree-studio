@@ -41,6 +41,30 @@ describe("Run stream client", () => {
     stop()
     vi.unstubAllGlobals()
   })
+  it("drains historical dependency outcomes appended after an existing terminal cursor", async () => {
+    const frames = [
+      'id: 8\nevent: run.completed\ndata: {"type":"execution.completed"}\n\n',
+      'id: 9\nevent: execution.event\ndata: {"type":"subtask.dependency.completed"}\n\n',
+    ]
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const frame of frames) controller.enqueue(new TextEncoder().encode(frame))
+        controller.close()
+      },
+    }))))
+    const order: string[] = []
+    const stop = openRunStream("run-1", {
+      cursor: () => 7, onEvent: item => order.push(item.type), onDelta: () => {},
+      onConnection: state => order.push(state), onAuthorizationLost: () => {},
+    })
+    try {
+      await waitFor(() => expect(order).toContain("ended"))
+      expect(order.slice(-3)).toEqual(["execution.completed", "subtask.dependency.completed", "ended"])
+    } finally {
+      stop()
+      vi.unstubAllGlobals()
+    }
+  })
   it("receives live output before terminal completion through cookie fetch", async () => {
     const frames = [
       'event: agent.output.delta\ndata: {"role":"specialist","agent_id":"worker","operation_id":"op","delta":"live","dropped_before":0}\n\n',

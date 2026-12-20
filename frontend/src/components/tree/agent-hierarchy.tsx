@@ -1,11 +1,11 @@
-import { Bot, GitBranch, Pencil, Wrench } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { TechnologyArt } from "@/components/technology/technology-art"
+import { ChevronRight, Network, Wrench } from "lucide-react"
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { AgentAvatar, AgentDetailDrawer, agentModelName } from "@/components/tree/agent-detail-drawer"
+import { layoutTeamGraph } from "@/components/tree/team-graph-layout"
 import type { AgentDraft, ProviderConnection, ProviderModel, ToolConnection, TreeDetail } from "@/lib/api"
 
 interface Props {
@@ -14,94 +14,105 @@ interface Props {
   providers: ProviderConnection[]
   models: ProviderModel[]
   tools: ToolConnection[]
+  onAssignments?: () => void
 }
 
-/** A contained canvas: wide hierarchies scroll inside the card, never the page. */
-export function AgentHierarchy({ tree, providers, models, tools, canEdit = false }: Props) {
+export function AgentHierarchy({ tree, providers, models, tools, canEdit = false, onAssignments }: Props) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const heading = useId()
   const [selected, setSelected] = useState<AgentDraft | null>(null)
+  const [viewportWidth, setViewportWidth] = useState(900)
+  const viewport = useRef<HTMLDivElement>(null)
   const origin = useRef<HTMLButtonElement | null>(null)
-  const canvas = useRef<HTMLDivElement | null>(null)
+  const buttons = useRef(new Map<string, HTMLButtonElement>())
   const agents = tree.version.agents
-  const root = agents.find(agent => agent.agent_type === "root")
-  const managers = agents.filter(agent => agent.agent_type === "manager" && agent.parent_agent_id === root?.id)
-  const assigned = selected ? tools.filter(tool => tree.version.tool_assignments.some(item => item.agent_config_id === selected.id && item.tool_connection_id === tool.id)) : []
-  const provider = providers.find(item => item.id === selected?.provider_connection_id)
-  const model = models.find(item => item.provider_connection_id === selected?.provider_connection_id && item.model_id === selected?.model_id)
-  const parent = agents.find(item => item.id === selected?.parent_agent_id)
+  const toolCount = new Set(tree.version.tool_assignments.map(item => item.tool_connection_id)).size
+  const graph = useMemo(() => layoutTeamGraph(agents, viewportWidth), [agents, viewportWidth])
 
-  useEffect(() => {
-    const element = canvas.current
+  useLayoutEffect(() => {
+    const element = viewport.current
     if (!element) return
-    const center = () => { element.scrollLeft = Math.max(0, (element.scrollWidth - element.clientWidth) / 2) }
-    center()
+    function measure() {
+      if (element?.clientWidth) setViewportWidth(element.clientWidth)
+    }
+    measure()
     if (typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(center)
+    const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [tree.id])
+  }, [tree.id, agents.length])
 
-  function node(agent: AgentDraft) {
-    const role = t(`agents.${agent.agent_type}`)
-    return <button
-      key={agent.id}
-      type="button"
-      aria-label={`${agent.name}, ${role}. ${t("common.details")}`}
-      onClick={event => { origin.current = event.currentTarget; setSelected(agent) }}
-      className="agent-node"
-      data-agent-id={agent.id}
-      data-parent-id={agent.parent_agent_id ?? undefined}
-      data-role={agent.agent_type}
-      aria-expanded={selected?.id === agent.id}
-      aria-haspopup="dialog"
-      onKeyDown={event => {
-        const nodes = [...event.currentTarget.closest("[data-testid=tree-canvas]")!.querySelectorAll<HTMLButtonElement>(".agent-node")]
-        const index = nodes.indexOf(event.currentTarget)
-        let target: HTMLButtonElement | undefined
-        if (event.key === "ArrowRight") target = nodes[index + 1]
-        if (event.key === "ArrowLeft") target = nodes[index - 1]
-        if (event.key === "ArrowUp") target = nodes.find(item => item.dataset.agentId === agent.parent_agent_id)
-        if (event.key === "ArrowDown") target = nodes.find(item => item.dataset.parentId === agent.id)
-        if (event.key === "Home") target = nodes[0]
-        if (event.key === "End") target = nodes.at(-1)
-        if (target) { event.preventDefault(); target.focus() }
-      }}
-    >
-      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-secondary text-earth">{agent.agent_type === "manager" ? <GitBranch className="size-4" /> : <Bot className="size-4" />}</span>
-      <span className="min-w-0"><span className="block text-xs text-muted-foreground">{role}</span><span className="line-clamp-2 break-words text-sm font-medium leading-5" title={agent.name}>{agent.name}</span></span>
-    </button>
+  useLayoutEffect(() => {
+    const element = viewport.current
+    if (!element || graph.compact || graph.width <= viewportWidth) return
+    const root = graph.nodes.find(node => node.agent.agent_type === "root") ?? graph.nodes[0]
+    if (root) element.scrollLeft = root.x + root.width / 2 - viewportWidth / 2
+  }, [graph, viewportWidth])
+
+  function moveFocus(event: KeyboardEvent<HTMLButtonElement>, agent: AgentDraft) {
+    const index = graph.nodes.findIndex(node => node.agent.id === agent.id)
+    let id: string | null | undefined
+    switch (event.key) {
+      case "ArrowDown": id = graph.nodes.find(node => node.agent.parent_agent_id === agent.id && node.agent.id !== agent.id)?.agent.id; break
+      case "ArrowUp": id = agent.parent_agent_id; break
+      case "ArrowRight": id = graph.nodes[index + 1]?.agent.id; break
+      case "ArrowLeft": id = graph.nodes[index - 1]?.agent.id; break
+      case "Home": id = graph.nodes[0]?.agent.id; break
+      case "End": id = graph.nodes.at(-1)?.agent.id; break
+    }
+    const target = id && buttons.current.get(id)
+    if (target) {
+      event.preventDefault()
+      target.focus()
+    }
   }
 
   return <>
-    <section className="min-w-0" aria-label={t("agents.hierarchy")}>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-lg font-semibold">{t("agents.hierarchy")}</h2><p className="mt-1 text-sm text-muted-foreground">{t("treeV3.selectAgent")}</p></div><Badge variant="secondary">{agents.length} {t("trees.agents")}</Badge></div>
-      {root ? <div ref={canvas} className="topology overflow-x-auto border-y border-border" data-testid="tree-canvas">
-        <ul aria-label={t("agents.root")}><li>{node(root)}
-          {managers.length ? <ul aria-label={t("agents.manager")}>{managers.map(manager => {
-            const specialists = agents.filter(agent => agent.agent_type === "specialist" && agent.parent_agent_id === manager.id)
-            return <li key={manager.id} data-branch={manager.id}>{node(manager)}
-              {specialists.length ? <ul aria-label={manager.name}>{specialists.map(specialist => <li key={specialist.id}>{node(specialist)}</li>)}</ul> : null}
-            </li>
-          })}</ul> : null}
-        </li></ul>
-      </div> : <p className="py-8 text-sm text-muted-foreground">{t("treeV3.noRoot")}</p>}
+    <section className="team-graph" aria-labelledby={heading}>
+      <header className="team-graph-heading">
+        <h2 id={heading}><Network aria-hidden="true" />{t("refinement.structure")}</h2>
+        <div className="team-graph-summary">
+          <span>{t("refinement.agentCount", { count: agents.length })}</span>
+          {onAssignments && <button type="button" onClick={onAssignments}><Wrench aria-hidden="true" />{t("refinement.toolCount", { count: toolCount })}<ChevronRight aria-hidden="true" /></button>}
+        </div>
+      </header>
+      {agents.length ? <>
+        <div ref={viewport} className="team-graph-viewport tech-graph-decor overflow-x-auto" data-testid="tree-canvas" data-layout={graph.compact ? "compact" : "wide"}>
+          <TechnologyArt kind="neural" location="team-overview-frame" className="tech-canvas-mark" ambient />
+          <div className="team-graph-content" style={{ width: graph.width, height: graph.height }} data-long={agents.length > 9}>
+            <svg className="team-graph-wires" width={graph.width} height={graph.height} aria-hidden="true">
+              {graph.edges.map(({ parent, child, path }) => <path key={child.agent.id} d={path} data-from={parent.agent.id} data-to={child.agent.id}
+                data-role={child.agent.agent_type} data-selected={selected?.id === parent.agent.id || selected?.id === child.agent.id} />)}
+            </svg>
+            {graph.nodes.map(({ agent, x, y, width }) => {
+              const role = t(`agents.${agent.agent_type}`)
+              const model = agentModelName(agent, models) || t("refinement.modelUnassigned")
+              return <button key={agent.id} type="button" className="team-graph-node"
+                ref={element => { if (element) buttons.current.set(agent.id, element); else buttons.current.delete(agent.id) }}
+                style={{ left: x, top: y, width, height: graph.nodeHeight }}
+                aria-label={`${agent.name}, ${role}, ${model}`} aria-haspopup="dialog"
+                aria-expanded={selected?.id === agent.id}
+                data-agent-id={agent.id} data-parent-id={agent.parent_agent_id ?? undefined} data-role={agent.agent_type}
+                onKeyDown={event => moveFocus(event, agent)}
+                onClick={event => { origin.current = event.currentTarget; setSelected(agent) }}>
+                <AgentAvatar role={agent.agent_type} />
+                <span className="team-graph-copy">
+                  <small>{role}</small><strong title={agent.name}>{agent.name}</strong>
+                  {agent.model_id && <span className="team-model-chip" title={model}>{model}</span>}
+                </span>
+              </button>
+            })}
+          </div>
+        </div>
+        {!graph.compact && graph.width > viewportWidth && <p className="team-graph-scroll-hint">{t("refinement.graphScroll")}</p>}
+      </> : <p className="team-empty">{t("refinement.noMembers")}</p>}
     </section>
-    <Dialog open={selected !== null} onOpenChange={open => { if (!open) setSelected(null) }}>
-      <DialogContent overlayClassName="bg-foreground/10" onCloseAutoFocus={event => { event.preventDefault(); origin.current?.focus() }} className="!left-auto !right-0 !top-0 !h-dvh !max-h-dvh !w-full !max-w-md !translate-x-0 !translate-y-0 !rounded-none border-y-0 border-r-0 p-6 sm:p-8" data-testid="agent-detail-drawer">
-        {selected ? <><DialogHeader className="pr-8"><p className="text-xs font-semibold uppercase tracking-wider text-primary">{t(`agents.${selected.agent_type}`)}</p><DialogTitle className="break-words text-2xl">{selected.name}</DialogTitle><DialogDescription>{selected.description || t(`agents.${selected.agent_type}Help`)}</DialogDescription></DialogHeader>
-          <dl className="grid grid-cols-2 gap-4 rounded-xl bg-muted/50 p-4 text-sm"><Info label={t("designV3.parent")} value={parent?.name ?? "—"} /><Info label={t("agents.provider")} value={provider?.name ?? "—"} /><Info label={t("agents.model")} value={model?.display_name || selected.model_id || "—"} /><Info label={t("agents.type")} value={t(`agents.${selected.agent_type}`)} /></dl>
-          <section className="mt-6"><h3 className="text-sm font-semibold">{t("agents.capabilities")}</h3><div className="mt-2 flex flex-wrap gap-2">{selected.capabilities.length ? selected.capabilities.map(capability => <Badge key={capability} variant="secondary">{capability}</Badge>) : <span className="text-sm text-muted-foreground">{t("common.none")}</span>}</div></section>
-          <section className="mt-6"><h3 className="flex items-center gap-2 text-sm font-semibold"><Wrench className="size-4" />{t("agents.assignedTools")}</h3><div className="mt-2 flex flex-wrap gap-2">{assigned.length ? assigned.map(tool => <Badge key={tool.id} variant="secondary">{tool.name}</Badge>) : <span className="text-sm text-muted-foreground">{t("common.none")}</span>}</div></section>
-          {selected.agent_type === "manager" ? <section className="mt-6"><h3 className="text-sm font-semibold">{t("treeParity.allowedPeers")}</h3><div className="mt-2 flex flex-wrap gap-2">{(Array.isArray(selected.settings?.allowed_manager_peer_ids) ? selected.settings.allowed_manager_peer_ids as string[] : []).map(id => <Badge key={id} variant="secondary">→ {agents.find(agent => agent.id === id)?.name ?? id}</Badge>)}{!Array.isArray(selected.settings?.allowed_manager_peer_ids) || selected.settings.allowed_manager_peer_ids.length === 0 ? <span className="text-sm text-muted-foreground">{t("common.none")}</span> : null}</div></section> : null}
-          <section className="mt-6"><h3 className="text-sm font-semibold">{t("agents.systemInstruction")}</h3><p className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-muted/50 p-3 text-sm leading-6">{selected.system_instruction || t("agents.noInstruction")}</p></section>
-          {canEdit ? <Button className="mt-6" variant="outline" onClick={() => navigate(`/trees/${tree.id}/edit?agent=${encodeURIComponent(selected.id)}`)}><Pencil className="size-4" />{t("treeV3.editAgent")}</Button> : null}
-        </> : null}
-      </DialogContent>
-    </Dialog>
+    <AgentDetailDrawer selected={selected} tree={tree} providers={providers} models={models} tools={tools}
+      onClose={() => setSelected(null)} returnFocus={() => origin.current?.focus()}
+      editAction={canEdit && selected ? {
+        label: t("treeV3.editAgent"),
+        onClick: () => navigate(`/trees/${tree.id}/edit?agent=${encodeURIComponent(selected.id)}`),
+      } : undefined} />
   </>
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return <div className="min-w-0"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 break-words font-medium">{value}</dd></div>
 }

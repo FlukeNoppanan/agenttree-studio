@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
 
@@ -75,14 +75,14 @@ describe("ToolsPage MCP UX", () => {
     mocks.listTools.mockResolvedValue([])
     mocks.listSecrets.mockResolvedValue([])
     mocks.listTrees.mockResolvedValue([])
-    mocks.listToolCatalog.mockResolvedValue([{ id: "filesystem-workspace", name: "Filesystem MCP", description: "Register an installed server",
+    mocks.listToolCatalog.mockResolvedValue([{ id: "custom-mcp-guide", name: "Filesystem MCP", description: "Register an installed server",
       category: "workspace", version: "1.0", icon: "folder", status: "catalog_addable", tool_type: "mcp", transport_type: "stdio",
       config_fields: [], required_secrets: [], operations: ["Read files"], setup_instructions: ["Install separately and allow a disposable directory only"],
       source_url: "https://github.com/modelcontextprotocol/servers/blob/main/src/filesystem/README.md", access_scope: ["May read and write within allowed directories"],
     }])
     render(<MemoryRouter><ToolsPage /></MemoryRouter>)
     fireEvent.click(await screen.findByRole("button", { name: "Configure" }))
-    expect(screen.getByText("Read and write files inside configured allowed directories")).toBeInTheDocument()
+    expect(screen.getByText("May read and write within allowed directories")).toBeInTheDocument()
     expect(screen.getByRole("link")).toHaveAttribute("href", expect.stringContaining("modelcontextprotocol"))
     expect(screen.getByRole("button", { name: "Configure MCP" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Test Connection" })).not.toBeInTheDocument()
@@ -97,7 +97,7 @@ describe("ToolsPage MCP UX", () => {
     expect(screen.getByRole("button", { name: "Testing…" })).toBeDisabled()
     resolveTest({ tool: { ...tool, status: "connected", last_checked_at: "2026-01-01T00:01:00Z" }, message: "Tool connection succeeded" })
     expect(await screen.findAllByText("MCP connection successful — Filesystem")).toHaveLength(2)
-    expect(screen.getByText("Connected")).toBeInTheDocument()
+    expect(within(screen.getByRole("article", { name: "Filesystem" })).getByText("Connected")).toBeInTheDocument()
   })
 
   it("shows a human-readable MCP connection failure and backend reason", async () => {
@@ -105,7 +105,7 @@ describe("ToolsPage MCP UX", () => {
     mocks.testTool.mockResolvedValue({ tool: { ...tool, status: "error", last_error: "MCP server failed to start" }, message: "MCP server failed to start" })
     fireEvent.click(screen.getByRole("button", { name: "Test Connection" }))
     expect(await screen.findAllByText("MCP connection failed: MCP server failed to start")).toHaveLength(2)
-    expect(screen.getByText("Error")).toBeInTheDocument()
+    expect(within(screen.getByRole("article", { name: "Filesystem" })).getByText("Error")).toBeInTheDocument()
   })
 
   it("calls real discovery API and opens the result dialog", async () => {

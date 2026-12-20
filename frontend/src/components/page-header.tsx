@@ -1,3 +1,4 @@
+import { TechnologyArt, technologyForPath } from "@/components/technology/technology-art"
 import type { ReactNode } from "react"
 
 interface PageHeaderProps {
@@ -7,13 +8,14 @@ interface PageHeaderProps {
 }
 
 export function PageHeader({ title, description, action }: PageHeaderProps) {
+  const technology = technologyForPath(typeof window === "undefined" ? "/" : window.location.pathname)
   return (
-    <header className="relative flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-end sm:justify-between">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-[-0.035em] text-foreground">{title}</h1>
-        <p className="max-w-2xl text-sm leading-5 text-muted-foreground">{description}</p>
+    <header className="studio-page-header tech-page-header">
+      <div className="tech-title-lockup">
+        <div className="tech-title-line"><h1>{title}</h1><TechnologyArt kind={technology} location="page-heading" ambient /></div>
+        <p>{description}</p>
       </div>
-      {action ? <div className="flex shrink-0 flex-wrap gap-2">{action}</div> : null}
+      {action ? <div className="studio-page-actions flex min-w-0 max-w-full flex-wrap gap-2">{action}</div> : null}
     </header>
   )
 }

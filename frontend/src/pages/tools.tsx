@@ -1,9 +1,14 @@
-import { Activity, ArrowRight, Database, Folder, Globe, Github, Plug, Plus, Wrench } from "lucide-react"
+import { TechnologyArt } from "@/components/technology/technology-art"
+import { SlidingIndicator } from "@/components/motion/sliding-indicator"
+import { Activity, ArrowRight, Database, FileOutput, Folder, Globe, Github, Plug, Plus, Wrench } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { EmptyState } from "@/components/empty-state"
 import { Notice } from "@/components/notice"
+import { ProductMetrics } from "@/components/product-metrics"
+import { ToolDetails } from "@/components/tools/tool-details"
+import { Select } from "@/components/ui/select"
 import { PageHeader } from "@/components/page-header"
 import { ResourceDependencyDialog } from "@/components/resource-dependency-dialog"
 import { McpDiscoveryDialog } from "@/components/tools/mcp-discovery-dialog"
@@ -38,6 +43,10 @@ export function ToolsPage() {
   const [deletingTool, setDeletingTool] = useState<ToolConnection | null>(null)
   const [packages, setPackages] = useState<ToolPackage[]>([])
   const [tab, setTab] = useState<"catalog" | "tools">(() => new URLSearchParams(window.location.search).has("focus") ? "tools" : "catalog")
+  const [query, setQuery] = useState("")
+  const [category, setCategory] = useState("")
+  const [state, setState] = useState("")
+  const [detailsTool, setDetailsTool] = useState<ToolConnection | null>(null)
   const [selectedPackage, setSelectedPackage] = useState<ToolPackage | null>(null)
   const [setup, setSetup] = useState<ToolPackageSetup>({ method: "GET", auth_mode: "none", timeout: 30, request_schema: { type: "object", properties: {} }, test_arguments: {} })
   const [packageTesting, setPackageTesting] = useState(false)
@@ -82,6 +91,16 @@ export function ToolsPage() {
   }, [focusedToolId, tools])
 
   function openCreate() { setCatalogPackageId(undefined); setInitialType("http_api"); setEditing(null); setFormOpen(true) }
+  async function quickAddPackage(item: ToolPackage) {
+    setBusy(`catalog:${item.id}`); setNotice(null)
+    try {
+      const result = await api.createToolFromPackage(item.id, {})
+      setTools(items => [result.tool, ...items.filter(tool => tool.id !== result.tool.id)])
+      setNotice({ tone: "success", message: t("toolCatalog.added", { name: result.tool.name }) })
+    } catch (error) {
+      setNotice({ tone: "error", message: error instanceof Error ? error.message : t("toolCatalog.addFailed") })
+    } finally { setBusy(null) }
+  }
   function openPackage(item: ToolPackage) {
     setSelectedPackage(item)
     setPackageTested(false)
@@ -175,26 +194,57 @@ export function ToolsPage() {
     } finally { setBusy(null) }
   }
 
-  const packageIcon = (id: string) => id.includes("github") ? Github : id.includes("database") ? Database : id.includes("filesystem") ? Folder : id.includes("monitoring") ? Activity : id.includes("mcp") ? Plug : Globe
+  const packageAdded = (item: ToolPackage) => tools.some(tool => (tool.configuration.catalog_package_id === item.id && tool.configuration.package_version === item.version) || (item.id === "artifact-output" && tool.tool_type === "artifact"))
+  const packageIcon = (id: string) => id === "artifact-output" ? FileOutput : id === "mcp-memory" ? Database : id === "mcp-sequential-thinking" ? Activity : id.includes("github") ? Github : id.includes("database") ? Database : id.includes("filesystem") ? Folder : id.includes("monitoring") ? Activity : id.includes("mcp") ? Plug : Globe
   const packageName = (item: ToolPackage) => t(`toolCatalog.packages.${item.id}.name`, { defaultValue: item.name })
   const packageDescription = (item: ToolPackage) => t(`toolCatalog.packages.${item.id}.description`, { defaultValue: item.description })
   const operationLabel = (label: string) => t(`toolCatalog.operations.${label === "HTTP request" ? "httpRequest" : label === "Discover MCP tools" ? "discoverMcp" : label === "Execute selected MCP tools" ? "executeMcp" : label === "Read authenticated account" ? "githubAccount" : label === "Create artifact" ? "createArtifact" : label === "Update artifact" ? "updateArtifact" : label === "Delete artifact" ? "deleteArtifact" : "other"}`, { defaultValue: label })
   const canTestPackage = Boolean(selectedPackage && selectedPackage.status !== "catalog_addable" && (selectedPackage.id === "artifact-output" ? true : selectedPackage.id === "github-account-api" ? setup.secret_id : selectedPackage.id === "generic-mcp-http" ? setup.url && (setup.auth_mode !== "bearer" || setup.secret_id) : setup.url && (setup.auth_mode === "none" || setup.secret_id)))
-  return <div className="space-y-4">
-    <PageHeader title={t("tools.title")} description={t("tools.description")} action={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setTab("catalog")}><Plus className="size-4" />{t("toolCatalog.addFromCatalog")}</Button><Button onClick={openCreate}><Wrench className="size-4" />{t("toolCatalog.createCustom")}</Button></div>} />
+  const matches = (value: string) => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+  const connections = tools.filter(tool => matches(`${tool.name} ${tool.description}`) &&
+    (!category || category === tool.tool_type) && (!state || state === tool.status))
+  const catalogue = packages.filter(item => matches(`${packageName(item)} ${packageDescription(item)}`))
+  return <div className="tools-workspace space-y-4">
+    <PageHeader title={t("globalProduct.capabilityCenter")} description={t("tools.description")} action={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setTab("catalog")}><Plus className="size-4" />{t("toolCatalog.addFromCatalog")}</Button><Button onClick={openCreate}><Wrench className="size-4" />{t("toolCatalog.createCustom")}</Button></div>} />
     {!loading && tools.length === 0 && <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">{t("onboarding.optionalTools")}</p>}
     {notice ? <Notice {...notice} onDismiss={() => setNotice(null)} /> : null}
     <p className="text-xs leading-5 text-muted-foreground">{t("ecosystem.mcpNotice")}</p>
-    <div className="studio-tabs"><button aria-pressed={tab === "catalog"} onClick={() => setTab("catalog")} className="rounded-lg px-3 py-1.5 text-sm font-medium aria-pressed:text-primary">{t("toolCatalog.catalogTab")}</button><button aria-pressed={tab === "tools"} onClick={() => setTab("tools")} className="rounded-lg px-3 py-1.5 text-sm font-medium aria-pressed:text-primary">{t("toolCatalog.myToolsTab")} <span className="ml-1 text-xs text-muted-foreground">{tools.length}</span></button></div>
-    {loading ? <div className="resource-list"><Skeleton className="h-40" /><Skeleton className="h-40" /></div> : tab === "catalog" ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{packages.map(item => {
+    <div className="studio-tabs creative-tabs tech-tool-tabs"><TechnologyArt kind="circuit" location="tools-tabs" className="tech-static-mark" ambient /><SlidingIndicator selected={tab} /><button aria-pressed={tab === "catalog"} onClick={() => setTab("catalog")} className="rounded-lg px-3 py-1.5 text-sm font-medium aria-pressed:text-primary">{t("toolCatalog.catalogTab")}</button><button aria-pressed={tab === "tools"} onClick={() => setTab("tools")} className="rounded-lg px-3 py-1.5 text-sm font-medium aria-pressed:text-primary">{t("toolCatalog.myToolsTab")} <span className="ml-1 text-xs text-muted-foreground">{tools.length}</span></button></div>
+    {!loading && <>
+      <ProductMetrics entries={[
+        { label: t("globalProduct.catalogueTools"), value: packages.filter(item => item.status !== "coming_soon").length },
+        { label: t("globalProduct.metrics.connected"), value: tools.filter(tool => tool.status === "connected").length },
+        { label: t("globalProduct.toolAssignments"), value: tools.reduce((sum, tool) => sum + tool.assigned_agents_count, 0) },
+        { label: t("globalProduct.metrics.errors"), value: tools.filter(tool => tool.status === "error").length },
+      ]} />
+      <div className="product-toolbar">
+        <Input type="search" placeholder={t("globalProduct.findTools")} aria-label={t("globalProduct.findTools")}
+          value={query} onChange={event => setQuery(event.target.value)} />
+        {tab === "tools" && <>
+          <Select aria-label={t("toolUx.type")} value={category} onChange={event => setCategory(event.target.value)}>
+            <option value="">{t("globalProduct.allToolTypes")}</option>
+            {["builtin", "http", "mcp", "artifact"].map(value => <option key={value} value={value}>{t(`globalProduct.toolTypes.${value}`)}</option>)}
+          </Select>
+          <Select aria-label={t("learningUx.statusFilter")} value={state} onChange={event => setState(event.target.value)}>
+            <option value="">{t("learningUx.allStatuses")}</option>
+            {[...new Set(tools.map(tool => tool.status))].map(value => <option key={value} value={value}>
+              {t(`status.${value === "not_configured" ? "notConfigured" : value}`, {defaultValue: t("systemMonitor.unknown")})}</option>)}
+          </Select>
+        </>}
+      </div>
+    </>}
+    {loading ? <div className="resource-list"><Skeleton className="h-40" /><Skeleton className="h-40" /></div> : tab === "catalog" ? <div className="motion-grid tech-tool-catalog grid gap-3">{[...catalogue].sort((a, b) => Number(Boolean(b.one_click)) - Number(Boolean(a.one_click))).map(item => {
       const Icon = packageIcon(item.id)
-      return <article key={item.id} aria-label={packageName(item)} className={`flex min-w-0 flex-col rounded-md border bg-card p-3.5 ${item.status === 'coming_soon' ? 'border-dashed border-border/70 opacity-65' : 'border-border'}`}>
-        <div className="flex items-center gap-2"><Icon className={`size-4 shrink-0 ${item.status === 'coming_soon' ? 'text-muted-foreground' : 'text-primary'}`} /><h2 className="min-w-0 flex-1 text-sm font-semibold">{packageName(item)}</h2><Badge variant={item.status === "ready" ? "success" : item.status === "experimental" ? "warning" : "secondary"}>{t(`toolCatalog.status.${item.status}`)}</Badge></div>
+      return <article key={item.id} aria-label={packageName(item)} className={`motion-card tech-section tech-interactive flex min-w-0 flex-col rounded-md border bg-card p-3.5 ${item.status === 'coming_soon' ? 'border-dashed border-border/70 opacity-65' : 'border-border'}`}>
+        <TechnologyArt kind={item.id === "artifact-output" ? "archive" : "circuit"} location="tool-catalog-card" seed={item.id} className="tech-corner" />
+        <div className="flex items-center gap-2"><Icon className={`motion-card-icon size-4 shrink-0 ${item.status === 'coming_soon' ? 'text-muted-foreground' : 'text-primary'}`} /><h2 className="min-w-0 flex-1 text-sm font-semibold">{packageName(item)}</h2><Badge variant={item.status === "ready" ? "success" : item.status === "experimental" ? "warning" : "secondary"}>{t(`toolCatalog.status.${item.status}`)}</Badge></div>
         <p className="mt-1.5 line-clamp-2 text-xs leading-5 text-muted-foreground">{packageDescription(item)}</p>
         <div className="mt-2 flex flex-wrap gap-1">{item.operations.map(operation => <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground" key={operation}>{operationLabel(operation)}</span>)}</div>
-        <div className="mt-auto flex justify-end pt-2"><Button size="sm" variant={item.status === "coming_soon" ? "ghost" : "outline"} disabled={item.status === "coming_soon"} onClick={() => openPackage(item)}>{item.status === "coming_soon" ? t("toolCatalog.comingSoon") : t("toolCatalog.configure")}<ArrowRight className="size-3.5" /></Button></div>
+        <div className="mt-auto flex justify-end pt-2"><Button size="sm" variant={item.status === "coming_soon" ? "ghost" : "outline"} disabled={item.status === "coming_soon" || busy?.startsWith("catalog:") === true || Boolean(item.one_click && packageAdded(item))} onClick={() => item.one_click ? void quickAddPackage(item) : openPackage(item)}>{busy === `catalog:${item.id}` ? t("toolCatalog.installing") : item.one_click && packageAdded(item) ? t("toolCatalog.installed") : item.status === "coming_soon" ? t("toolCatalog.comingSoon") : item.one_click ? t("toolCatalog.quickAdd") : t("toolCatalog.configure")}{!item.one_click ? <ArrowRight className="size-3.5" /> : null}</Button></div>
       </article>
-    })}{!packages.length ? <p className="text-sm text-muted-foreground">{t("toolCatalog.catalogUnavailable")}</p> : null}</div> : tools.length ? <div className="resource-list">{tools.map((tool) => <div key={tool.id} id={`tool-${tool.id}`} className={focusedToolId === tool.id ? "rounded-2xl ring-2 ring-primary" : undefined}><ToolCard tool={tool} operation={operationFor(tool.id)} feedback={feedback[tool.id]} onTest={() => void testConnection(tool)} onDiscover={() => void discover(tool)} onExecute={() => setTesting(tool)} onEdit={() => openEdit(tool)} onDelete={() => setDeletingTool(tool)} /></div>)}</div> : <EmptyState icon={Wrench} title={t("tools.empty")} description={t("tools.emptyHelp")} action={<Button onClick={() => setTab("catalog")}>{t("onboarding.toolsAction")}</Button>} />}
+    })}{!catalogue.length ? <p className="text-sm text-muted-foreground">{t(packages.length ? "globalProduct.noTools" : "toolCatalog.catalogUnavailable")}</p> : null}</div> : connections.length ? <div className="product-grid">{connections.map((tool) => <div key={tool.id} id={`tool-${tool.id}`} className={focusedToolId === tool.id ? "rounded-2xl ring-2 ring-primary" : undefined}><ToolCard tool={tool} operation={operationFor(tool.id)} feedback={feedback[tool.id]} onTest={() => void testConnection(tool)} onDiscover={() => void discover(tool)} onExecute={() => setTesting(tool)} onEdit={() => openEdit(tool)} onDelete={() => setDeletingTool(tool)} onDetails={() => setDetailsTool(tool)} /></div>)}</div> : <EmptyState icon={Wrench} title={t(tools.length ? "globalProduct.noTools" : "tools.empty")} description={t(tools.length ? "globalProduct.changeFilters" : "tools.emptyHelp")} action={<Button onClick={() => setTab("catalog")}>{t("onboarding.toolsAction")}</Button>} />}
+    <ToolDetails tool={detailsTool ? tools.find(tool => tool.id === detailsTool.id) ?? detailsTool : null} onClose={() => setDetailsTool(null)}
+      onEdit={tool => { setDetailsTool(null); openEdit(tool) }} onTest={tool => void testConnection(tool)} />
     <ToolForm catalogPackageId={catalogPackageId} initialType={initialType} open={formOpen} onOpenChange={setFormOpen} tool={editing} secrets={secrets} specialists={specialists} onComplete={() => { void load(); setNotice({ tone: "success", message: editing ? t("toolCatalog.updated") : t("toolCatalog.created") }) }} />
     <ToolTestDialog tool={testing} open={Boolean(testing)} onOpenChange={(open) => { if (!open) setTesting(null) }} />
     <McpDiscoveryDialog connectionName={discovery?.connectionName ?? ""} tools={discovery?.tools ?? []} open={Boolean(discovery)} onOpenChange={(open) => { if (!open) setDiscovery(null) }} />

@@ -15,6 +15,9 @@ export interface WizardAgent {
   provider_connection_id: string | null
   model_id: string | null
   system_instruction: string
+  fallback_policy?: "inherit" | "off" | "ordered"
+  fallback_models?: string[]
+  tree_fallback_disabled?: boolean
   review_enabled: boolean
   tool_connection_ids: string[]
   allowed_manager_peer_ids: string[]
@@ -105,6 +108,9 @@ export function fromAgent(agent: AgentDraft, assignments: Map<string, string[]>)
     provider_connection_id: agent.provider_connection_id,
     model_id: agent.model_id,
     system_instruction: agent.system_instruction ?? "",
+    ...(agent.settings?.fallback_policy === "inherit" || agent.settings?.fallback_policy === "off" || agent.settings?.fallback_policy === "ordered" ? {fallback_policy: agent.settings.fallback_policy} : {}),
+    ...(Array.isArray(agent.settings?.fallback_models) ? {fallback_models: agent.settings.fallback_models.filter((value):value is string=>typeof value === "string")} : {}),
+    ...(typeof agent.settings?.tree_fallback_disabled === "boolean" ? {tree_fallback_disabled: agent.settings.tree_fallback_disabled} : {}),
     review_enabled: Boolean(
       agent.settings?.review_enabled ?? agent.settings?.final_review_enabled ?? true,
     ),
@@ -183,7 +189,8 @@ export function agentPayload(
     model_id: agent.model_id,
     system_instruction: agent.system_instruction || null,
     capabilities: agent.capabilities,
-    settings,
+    settings: {...settings, ...(agent.fallback_policy ? {fallback_policy:agent.fallback_policy, fallback_models:agent.fallback_models ?? []} : {}),
+      ...(agentType === "root" && agent.tree_fallback_disabled !== undefined ? {tree_fallback_disabled:agent.tree_fallback_disabled} : {})},
   }
 }
 

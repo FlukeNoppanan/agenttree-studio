@@ -7,15 +7,9 @@ export interface RunPresentationInput {
   result_state?: string | null
 }
 
-/** Outcomes refine completed Runs; active, failed and cancelled lifecycle states win. */
+/** Display the persisted run lifecycle. Historical Core metadata remains inspectable. */
 export function runPresentation(run: RunPresentationInput) {
   const status = run.status === "queued" ? "pending" : run.status
-  const outcome = run.final_status ?? run.output?.core_status ?? run.result_state
-  if (status === "completed") {
-    if (outcome === "partial") return { status: "partial", key: "integrationPolish.status.partial", variant: "warning" } as const
-    if (outcome === "revision_limit_reached") return { status: "revisionLimit", key: "integrationPolish.status.revisionLimit", variant: "warning" } as const
-    if (outcome === "failed") return { status: "failedOutcome", key: "integrationPolish.status.failedOutcome", variant: "destructive" } as const
-  }
   const variants = { pending: "warning", running: "info", cancellation_requested: "warning", completed: "success", failed: "destructive", cancelled: "secondary" } as const
   return { status, key: status === "pending" ? "live.queued" : `status.${status}`, variant: variants[status] }
 }

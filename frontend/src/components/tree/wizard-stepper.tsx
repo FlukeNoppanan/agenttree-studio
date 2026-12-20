@@ -11,7 +11,7 @@ interface WizardStepperProps {
 export function WizardStepper({ steps, current, onSelect }: WizardStepperProps) {
   const icons = [Sprout, TreePine, GitBranch, UsersRound, Wrench, BadgeCheck]
   return (
-    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+    <ol className="studio-wizard-steps grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
       {steps.map((step, index) => {
         const StepIcon = icons[index] ?? Sprout
         return <li key={step} className="relative">

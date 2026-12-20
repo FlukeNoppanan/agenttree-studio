@@ -85,6 +85,6 @@ describe("Account API Keys", () => {
     expect(screen.getByRole("button", { name: "สร้าง API Key" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "เพิกถอน API Key" })).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "สร้าง API Key" }))
-    expect(screen.getByText(/สิทธิ์ Tree ปัจจุบัน/)).toBeInTheDocument()
+    expect(screen.getAllByText(/สิทธิ์ Tree ปัจจุบัน/).length).toBeGreaterThan(0)
   })
 })

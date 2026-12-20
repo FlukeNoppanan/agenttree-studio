@@ -1,4 +1,4 @@
-import { AlertTriangle, CircleCheck, CircleX, Clock3, LoaderCircle } from "lucide-react"
+import { CircleCheck, CircleX, Clock3, Zap } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { Badge } from "@/components/ui/badge"
@@ -8,11 +8,10 @@ import { hasStructuredRepair, recoveredAttempts, runPresentation, type RunPresen
 export function RunStatusBadge(props: RunPresentationInput) {
   const { t } = useTranslation()
   const item = runPresentation(props)
-  const Icon = item.status === "running" ? LoaderCircle
+  const Icon = item.status === "running" ? Zap
     : ["pending", "cancellation_requested"].includes(item.status) ? Clock3
-    : ["partial", "revisionLimit"].includes(item.status) ? AlertTriangle
     : item.status === "completed" ? CircleCheck : CircleX
-  return <Badge variant={item.variant} className="gap-1.5"><Icon className={item.status === "running" ? "size-3 animate-spin" : "size-3"} />{t(item.key)}</Badge>
+  return <Badge variant={item.variant} className="gap-1.5"><Icon key={item.status} className={item.status === "running" ? "size-3 run-live-icon" : "size-3 run-state-icon"} aria-hidden="true" />{t(item.key)}</Badge>
 }
 
 /** Explicit repair evidence is a notice, never a replacement for terminal failure. */

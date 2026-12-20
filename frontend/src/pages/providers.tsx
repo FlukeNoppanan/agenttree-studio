@@ -1,7 +1,11 @@
+import { TechnologyArt } from "@/components/technology/technology-art"
+import { ConnectionSignal } from "@/components/motion/creative-signals"
+import { MotionCheck } from "@/components/motion/motion-feedback"
 import { ModelCatalog } from "@/components/model-compatibility"
 import type { TFunction } from "i18next"
 import {
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Pencil,
   Plus,
@@ -10,12 +14,15 @@ import {
   TestTube2,
   Trash2,
 } from "lucide-react"
-import { Fragment, type FormEvent, useCallback, useEffect, useRef, useState } from "react"
+import { type FormEvent, useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Link } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 import { useAuth } from "@/auth"
+import { useChatFirst } from "@/components/chat-first/experience"
+import { ActivityProgress } from "@/components/activity-progress"
 import { EmptyState } from "@/components/empty-state"
+import { OverflowActions } from "@/components/overflow-actions"
 import { Notice } from "@/components/notice"
 import { PageHeader } from "@/components/page-header"
 import { ResourceDependencyDialog } from "@/components/resource-dependency-dialog"
@@ -33,9 +40,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   api,
+  type QualificationJob,
   type ProviderConnection,
   type ProviderModel,
   type ProviderPayload,
@@ -55,10 +62,58 @@ const providerLabels: Record<ProviderType, string> = {
   ollama: "Ollama",
 }
 
+const activeQualification = new Set(["queued", "connecting", "discovering", "running", "waiting", "pausing", "stopping"])
+
+function VerificationProgress({ id, activeOnly, onStop, onSettled }: {
+  id: string; activeOnly?: boolean; onStop: () => void; onSettled?: () => void
+}) {
+  const {t} = useTranslation()
+  const [job,setJob] = useState<QualificationJob|null>(null)
+  const notifySettled = useEffectEvent(() => onSettled?.())
+  useEffect(() => {
+    let disposed = false
+    let pending = false
+    let wasActive = false
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      if (pending) return
+      clearTimeout(timer)
+      pending = true
+      try {
+        const value = await api.qualificationJob(id)
+        if (disposed) return
+        setJob(value)
+        const running = !!value && activeQualification.has(value.state)
+        if (wasActive && !running) notifySettled()
+        wasActive = running
+      } catch { /* Keep the last confirmed state and retry if a job was active. */ }
+      finally {
+        pending = false
+        if (!disposed && (wasActive || !activeOnly)) timer = setTimeout(refresh, 2000)
+      }
+    }
+    void refresh()
+    if (activeOnly) window.addEventListener("focus", refresh)
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+      window.removeEventListener("focus", refresh)
+    }
+  }, [id, activeOnly])
+  if (!job || (activeOnly && !activeQualification.has(job.state))) return null
+  const elapsed = Math.max(0, Math.floor(((job.finished ? Date.parse(job.finished) : Date.now()) - Date.parse(job.started)) / 1000))
+  return <div className={activeOnly ? "cf-provider-progress" : "my-2 text-sm"}>
+    <p role="status">{t("qualificationFlow.background", { state: t(`qualificationFlow.jobStates.${job.state}`),
+      done: job.completed, total: job.total, elapsed })} {job.current} {job.probe && `· ${job.probe} (${job.passed.length}/6)`}</p>
+    {activeOnly && (job.total > 0 ? <ActivityProgress label={t("phase34.title")} value={job.completed} total={job.total} /> : <ActivityProgress label={t("phase34.title")} />)}
+    {job.state === "running" && <Button size="sm" variant="ghost" onClick={onStop}>{t("qualificationFlow.stop")}</Button>}
+  </div>
+}
+
 function ProviderStatusBadge({ status }: { status: ProviderStatus }) {
   const { t } = useTranslation()
   const variant = status === "connected" ? "success" : status === "error" ? "destructive" : "secondary"
-  return <Badge variant={variant}>{t(status === "not_configured" ? "status.notConfigured" : `status.${status}`)}</Badge>
+  return <Badge variant={variant}>{t(status === "disabled" ? "chatFirst.providerDisabled" : status === "not_configured" ? "status.notConfigured" : `status.${status}`)}</Badge>
 }
 
 const emptyForm: ProviderPayload = {
@@ -90,8 +145,12 @@ function workflowLabel(workflow: ProviderWorkflow, t: TFunction): string {
 }
 
 export function ProvidersPage() {
-  const { can } = useAuth()
+  const navigate = useNavigate()
+  const { can, user } = useAuth()
+  const chatFirst = useChatFirst()
+  const canManageSecrets = can("manage_secrets")
   const { t, i18n } = useTranslation()
+  const [query, setQuery] = useState("")
   const [providers, setProviders] = useState<ProviderConnection[]>([])
   const [secrets, setSecrets] = useState<Secret[]>([])
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, ProviderModel[]>>({})
@@ -102,14 +161,16 @@ export function ProvidersPage() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<ProviderConnection | null>(null)
   const [form, setForm] = useState<ProviderPayload>(emptyForm)
+  const [newKey, setNewKey] = useState<{name: string; value: string} | null>(null)
   const [notice, setNotice] = useState<{ tone: "success" | "error"; message: string } | null>(null)
   const [deletingProvider, setDeletingProvider] = useState<ProviderConnection | null>(null)
+  const editTrigger = useRef<HTMLButtonElement | null>(null)
   const activeProviderWork = useRef(new Set<string>())
 
   const loadPage = useCallback(async () => {
     setLoading(true)
     try {
-      const [providerResult, secretResult] = await Promise.allSettled([api.listProviders(), can("manage_secrets") ? api.listSecrets() : Promise.resolve([])])
+      const [providerResult, secretResult] = await Promise.allSettled([api.listProviders(), canManageSecrets ? api.listSecrets() : Promise.resolve([])])
       if (providerResult.status === "rejected") throw providerResult.reason
       setProviders(providerResult.value)
       if (secretResult.status === "fulfilled") {
@@ -124,7 +185,7 @@ export function ProvidersPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [canManageSecrets])
 
   useEffect(() => { void loadPage() }, [loadPage])
   const focusedProviderId = new URLSearchParams(window.location.search).get("focus")
@@ -135,13 +196,17 @@ export function ProvidersPage() {
   }, [focusedProviderId, providers])
 
   function openCreate() {
+    editTrigger.current = null
     setEditing(null)
     setForm(emptyForm)
+    setNewKey(null)
     setDialogOpen(true)
   }
 
-  function openEdit(provider: ProviderConnection) {
+  function openEdit(provider: ProviderConnection, trigger: HTMLButtonElement) {
+    editTrigger.current = trigger
     setEditing(provider)
+    setNewKey(null)
     setForm({
       name: provider.name,
       provider_type: provider.provider_type,
@@ -152,6 +217,7 @@ export function ProvidersPage() {
   }
 
   function setProviderType(providerType: ProviderType) {
+    setNewKey(null)
     setForm((current) => ({
       ...current,
       provider_type: providerType,
@@ -165,13 +231,21 @@ export function ProvidersPage() {
     setBusy("save")
     try {
       const previous = editing
+      let payload = form
+      if (newKey && canManageSecrets && form.provider_type !== "ollama") {
+        const secret = await api.createSecret({ name: newKey.name.trim(), secret_type: "api_key", value: newKey.value.trim() })
+        payload = { ...form, secret_id: secret.id }
+        setSecrets(current => [...current, secret])
+        setForm(payload)
+        setNewKey(null)
+      }
       const mustRevalidate = !previous ||
-        previous.provider_type !== form.provider_type ||
-        previous.secret_id !== form.secret_id ||
-        previous.base_url !== form.base_url
+        previous.provider_type !== payload.provider_type ||
+        previous.secret_id !== payload.secret_id ||
+        previous.base_url !== payload.base_url
       const saved = previous
-        ? await api.updateProvider(previous.id, form)
-        : await api.createProvider(form)
+        ? await api.updateProvider(previous.id, payload)
+        : await api.createProvider(payload)
       if (previous) replaceProvider(saved)
       else setProviders((current) => [saved, ...current])
       if (previous && mustRevalidate) {
@@ -184,9 +258,9 @@ export function ProvidersPage() {
       setDialogOpen(false)
       setEditing(null)
       setForm(emptyForm)
-      if (mustRevalidate) {
-        setNotice({ tone: "success", message: "Provider saved. Starting connection and model checks…" })
-        await runDiscoveryWorkflow(saved, true)
+      if (mustRevalidate && saved.status !== "disabled") {
+        await api.onboardProvider(saved.id)
+        navigate(`/providers/${saved.id}/qualification`)
       } else {
         setNotice({ tone: "success", message: "Provider updated." })
       }
@@ -199,6 +273,25 @@ export function ProvidersPage() {
 
   function replaceProvider(updated: ProviderConnection) {
     setProviders((current) => current.map((item) => item.id === updated.id ? updated : item))
+  }
+
+  async function toggleProvider(provider: ProviderConnection) {
+    setBusy(`toggle:${provider.id}`)
+    try {
+      const enabled = provider.status === "disabled"
+      const updated = await api.updateProvider(provider.id, { enabled })
+      replaceProvider(updated)
+      setWorkflowByProvider(current => {
+        const next = { ...current }
+        delete next[provider.id]
+        return next
+      })
+      setNotice({ tone: "success", message: t(enabled ? "chatFirst.providerEnabled" : "chatFirst.providerDisabled") })
+    } catch (error) {
+      setNotice({ tone: "error", message: error instanceof Error ? error.message : t("errors.network") })
+    } finally {
+      setBusy(null)
+    }
   }
 
   async function refreshProvider(providerId: string) {
@@ -233,6 +326,10 @@ export function ProvidersPage() {
   }
 
   const stoppedQualification = useRef(new Set<string>())
+  function cooldownMessage(value: string | null | undefined) {
+    if (!value || !(Date.parse(value) > Date.now())) return null
+    return t("qualificationFlow.providerRetryAt", { time: new Date(value).toLocaleTimeString(i18n.language) })
+  }
   async function stopQualification(id: string) {
     stoppedQualification.current.add(id)
     try { await api.stopProviderQualification(id) }
@@ -241,6 +338,8 @@ export function ProvidersPage() {
 
   async function runDiscoveryWorkflow(provider: ProviderConnection, testFirst: boolean, resume = false) {
     if (activeProviderWork.current.has(provider.id)) return
+    const cooldown = cooldownMessage(provider.qualification_retry_at)
+    if (cooldown) { setNotice({ tone: "error", message: cooldown }); return }
     activeProviderWork.current.add(provider.id)
     setBusy(`${testFirst ? "onboard" : "discover"}:${provider.id}`)
     setExpandedProviders((current) => new Set(current).add(provider.id))
@@ -288,12 +387,18 @@ export function ProvidersPage() {
           : item)
         setModelsByProvider((current) => ({ ...current, [provider.id]: models }))
         try {
-          await api.startProviderQualification(provider.id)
-      const result = await api.verifyProviderModel(provider.id, model.model_id)
+          const result = await api.verifyProviderModel(provider.id, model.model_id, false)
           replaceProvider(result.provider)
+          if (result.batch) {
+            models = result.batch.models
+            verificationPaused = result.batch.job.state !== "completed"
+            pauseReason = result.batch.job.reason ?? result.provider.qualification_pause_code ?? undefined
+            setModelsByProvider(current => ({ ...current, [provider.id]: models }))
+            break
+          }
           models = models.map((item) => item.model_id === result.model.model_id ? result.model : item)
-          verificationPaused = isProviderVerificationBlocked(result.model)
-          pauseReason = qualificationAttempt(result.model).reason_code ?? result.model.qualification_error_code ?? undefined
+          verificationPaused = !!cooldownMessage(result.provider.qualification_retry_at) || isProviderVerificationBlocked(result.model)
+          pauseReason = qualificationAttempt(result.model).reason_code ?? result.provider.qualification_pause_code ?? result.model.qualification_error_code ?? undefined
         } catch {
           // A transport failure is not evidence that the model is incompatible.
           // Pause rather than sending more requests while the API is unavailable.
@@ -329,6 +434,8 @@ export function ProvidersPage() {
 
   async function verifySingle(provider: ProviderConnection, model: ProviderModel) {
     if (activeProviderWork.current.has(provider.id)) return
+    const cooldown = cooldownMessage(provider.qualification_retry_at) ?? cooldownMessage(qualificationAttempt(model).retry_at)
+    if (cooldown) { setNotice({ tone: "error", message: cooldown }); return }
     activeProviderWork.current.add(provider.id)
     setBusy(`verify:${provider.id}`)
     setModelsByProvider(current => ({ ...current, [provider.id]: (current[provider.id] ?? []).map(item => item.id === model.id ? { ...item, qualification_status: "verifying" } : item) }))
@@ -336,6 +443,8 @@ export function ProvidersPage() {
       await api.startProviderQualification(provider.id)
       const result = await api.verifyProviderModel(provider.id, model.model_id)
       replaceProvider(result.provider)
+      const retry = cooldownMessage(result.provider.qualification_retry_at) ?? cooldownMessage(qualificationAttempt(result.model).retry_at)
+      if (retry) setNotice({ tone: "error", message: retry })
       setModelsByProvider(current => ({ ...current, [provider.id]: (current[provider.id] ?? []).map(item => item.id === model.id ? result.model : item) }))
     } catch (error) {
       setNotice({ tone: "error", message: error instanceof Error ? error.message : t("compatibility.checkFailed") })
@@ -361,16 +470,25 @@ export function ProvidersPage() {
     }
   }
 
+  const matching = providers.filter(provider =>
+    `${provider.name} ${providerLabels[provider.provider_type]}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title={t("providers.title")}
+    <div className={chatFirst ? "cf-page cf-provider-page space-y-4" : "orbit-model-library space-y-4"}>
+      {chatFirst ? <header className="cf-provider-header">
+        <div><h1>{t("chatFirst.providerManagement")}</h1><p>{t("providers.description")}</p></div>
+        <Button onClick={openCreate}><Plus className="size-4" />{t("providers.add")}</Button>
+      </header> : <PageHeader
+        title={t("phase41.providerLibrary")}
         description={t("providers.description")}
         action={<Button onClick={openCreate}><Plus className="size-4" />{t("providers.add")}</Button>}
-      />
+      />}
 
       {notice ? <Notice {...notice} onDismiss={() => setNotice(null)} /> : null}
 
+      {!loading && providers.length > 0 && <div className="orbit-provider-search tech-search tech-interactive">
+        <Input type="search" aria-label={t("phase41.browseProviders")} placeholder={t("phase41.browseProviders")} value={query} onChange={event => setQuery(event.target.value)} />
+        {!chatFirst && <TechnologyArt kind="signal" location="provider-search" />}
+      </div>}
       {loading ? (
         <div className="space-y-3 rounded-xl border border-border bg-card p-5">
           {[0, 1, 2].map((item) => <Skeleton key={item} className="h-14 w-full" />)}
@@ -383,67 +501,122 @@ export function ProvidersPage() {
           action={<Button onClick={openCreate}>{t("onboarding.providerAction")}</Button>}
         />
       ) : (
-        <div className="overflow-hidden border-y border-border bg-card">
-          <Table>
-            <TableHeader><TableRow>
-              <TableHead>{t("agents.provider")}</TableHead><TableHead>{t("common.status")}</TableHead><TableHead>{t("designV3.models")}</TableHead>
-              <TableHead className="hidden xl:table-cell">{t("common.lastChecked")}</TableHead><TableHead className="min-w-[180px] text-right">{t("common.actions")}</TableHead>
-            </TableRow></TableHeader>
-            <TableBody>
-              {providers.map((provider) => (
-                <Fragment key={provider.id}>
-                <TableRow id={`provider-${provider.id}`} className={focusedProviderId === provider.id ? "bg-accent/60" : undefined}>
-                  <TableCell><div className="flex items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-secondary text-primary"><ServerCog className="size-5" /></span><div><p className="font-semibold">{provider.name}</p><p className="mt-1 text-xs text-muted-foreground">{providerLabels[provider.provider_type]}</p></div></div></TableCell>
-                  <TableCell>
-                    <ProviderStatusBadge status={provider.status} />
-                    {workflowByProvider[provider.id] ? <p className={`mt-1.5 max-w-64 text-xs ${workflowByProvider[provider.id].step.endsWith("failed") ? "text-destructive" : "text-muted-foreground"}`}>{workflowLabel(workflowByProvider[provider.id], t)}</p> : null}
-                    {!workflowByProvider[provider.id] && provider.last_error ? <p className="mt-1.5 max-w-48 text-xs text-destructive">{provider.last_error}</p> : null}
-                  </TableCell>
-                  <TableCell>
-                    <p>{t("providers.modelsReady", { count: provider.models_count })}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{t("qualificationFlow.counts", {limited:provider.limited_models_count ?? 0, unavailable:provider.unavailable_models_count, pending:provider.pending_models_count ?? provider.transient_models_count})}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{t("qualificationFlow.progress", {checked:provider.checked_models_count ?? 0, total:provider.candidate_models_count ?? provider.discovered_models_count})}</p>
-                    {provider.pending_rechecks_count ? <p className="text-xs text-muted-foreground">{t("qualificationFlow.rechecks",{count:provider.pending_rechecks_count})}</p> : null}
-                    {provider.qualification_pause_code && !workflowByProvider[provider.id] && <p className="mt-1 text-xs text-warning">{t("qualificationFlow.paused")} · {t(`compatibility.reasons.${provider.qualification_pause_code}`,{defaultValue:t("qualificationFlow.providerInterrupted")})}</p>}
-                  </TableCell>
-                  <TableCell className="hidden whitespace-nowrap text-muted-foreground xl:table-cell">{provider.last_checked_at ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(provider.last_checked_at)) : t("common.never")}</TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap justify-end gap-1">
-                      <Button variant="outline" className="h-8 px-2" title={t("providers.test")} aria-label={t("providers.test")} disabled={busy !== null} onClick={() => void testConnection(provider)}>
-                        <TestTube2 className={busy === `test:${provider.id}` ? "size-4 animate-pulse" : "size-4"} /><span className="hidden xl:inline">{t("providers.test")}</span>
-                      </Button>
-                      <Button variant="outline" className="h-8 px-2" title={t("providers.discover")} aria-label={t("providers.discover")} disabled={busy !== null} onClick={() => void discover(provider)}>
-                        <RefreshCw className={busy === `discover:${provider.id}` ? "size-4 animate-spin" : "size-4"} /><span className="hidden xl:inline">{t("providers.discover")}</span>
-                      </Button>
-                      {activeProviderWork.current.has(provider.id) && workflowByProvider[provider.id]?.step === "verifying" && <Button variant="outline" className="h-8 px-2" onClick={() => void stopQualification(provider.id)}>{t("qualificationFlow.stop")}</Button>}
-                      <Button variant="outline" className="h-8 px-2" disabled={busy !== null} onClick={() => void runDiscoveryWorkflow(provider, false, true)}>{t("qualificationFlow.continue")}</Button>
-                      <Button variant="ghost" className="h-8 px-2" title={t(expandedProviders.has(provider.id) ? "providers.hideModels" : "providers.viewModels")} aria-label={t(expandedProviders.has(provider.id) ? "providers.hideModels" : "providers.viewModels")} aria-expanded={expandedProviders.has(provider.id)} aria-controls={`models-${provider.id}`} disabled={busy !== null} onClick={() => void viewModels(provider)}>
-                        {expandedProviders.has(provider.id) ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}<span className="hidden xl:inline">{t(expandedProviders.has(provider.id) ? "providers.hideModels" : "providers.viewModels")}</span>
-                      </Button>
-                      <Button variant="ghost" size="icon" title={t("uiCopy.editProvider")} disabled={busy !== null} onClick={() => openEdit(provider)}>
-                        <Pencil className="size-4" /><span className="sr-only">{t("uiCopy.edit")}</span>
-                      </Button>
-                      <Button variant="ghost" size="icon" title={t("uiCopy.deleteProvider")} disabled={busy !== null} onClick={() => setDeletingProvider(provider)}>
-                        <Trash2 className="size-4" /><span className="sr-only">{t("uiCopy.delete")}</span>
-                      </Button>
+        <ul className="studio-provider-list orbit-provider-gallery">
+              {matching.map((provider) => {
+                const workflow = workflowByProvider[provider.id]
+                const disabledProvider = provider.status === "disabled"
+                const readyCount = chatFirst && provider.status !== "connected" ? 0 : provider.models_count
+                return (
+                <li key={provider.id} className="studio-provider-card" data-type={provider.provider_type}>
+                <article id={`provider-${provider.id}`} className="studio-provider-body tech-section tech-interactive" data-focused={focusedProviderId === provider.id || undefined}>
+                  {!chatFirst && <TechnologyArt kind="signal" location="provider-card-edge" seed={provider.provider_type} className="tech-corner" />}
+                  <header className="provider-compact-heading">
+                    <div className="orbit-provider-identity">
+                      <span className="orbit-provider-mark" aria-hidden="true">{providerLabels[provider.provider_type][0]}</span>
+                      <div className="min-w-0">
+                        <h2 className={chatFirst ? "font-semibold" : "truncate font-semibold"} title={provider.name}>{provider.name}</h2>
+                        <p className="text-xs text-muted-foreground">{providerLabels[provider.provider_type]}</p>
+                      </div>
                     </div>
-                  </TableCell>
-                </TableRow>
-                {expandedProviders.has(provider.id) ? <TableRow id={`models-${provider.id}`} className="bg-secondary/20"><TableCell colSpan={5} className="p-4 sm:p-6"><div className="border-l-2 border-primary/40 pl-4 sm:pl-5"><ModelCatalog models={modelsByProvider[provider.id] ?? []} disabled={busy !== null} onVerify={model => void verifySingle(provider, model)} /></div></TableCell></TableRow> : null}
-                </Fragment>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+                    {!chatFirst && <Button type="button" size="sm" variant="ghost" disabled={busy !== null}
+                      onClick={event => openEdit(provider, event.currentTarget)}>
+                      <Pencil aria-hidden="true" className="size-4" />{t("uiCopy.edit")}
+                    </Button>}
+                  </header>
+                  <div className="provider-compact-summary">
+                    <div className="provider-compact-health">
+                      <ProviderStatusBadge status={provider.status} />
+                      {(chatFirst || !disabledProvider) && <span>{t("providers.modelsReady", { count: readyCount })}</span>}
+                    </div>
+                    {chatFirst && <VerificationProgress id={provider.id} activeOnly onStop={() => void stopQualification(provider.id)}
+                      onSettled={() => {
+                        void refreshProvider(provider.id)
+                        if (expandedProviders.has(provider.id)) void api.listModels(provider.id, true).then(models => {
+                          setModelsByProvider(current => ({ ...current, [provider.id]: models }))
+                        }).catch(() => { /* Keep the last catalog on a transient refresh error. */ })
+                      }} />}
+                    {workflow && <p key={workflow.step} role={workflow.step.endsWith("failed") ? "alert" : "status"}
+                      data-outcome={workflow.step.endsWith("failed") ? "error" : undefined} className={`motion-result motion-provider-feedback ${workflow.step.endsWith("failed") ? "text-destructive" : "text-muted-foreground"}`}>
+                      {["connecting", "discovering", "verifying"].includes(workflow.step) && <ConnectionSignal small state="active" />}
+                      {["connected", "ready"].includes(workflow.step) && <MotionCheck />}
+                      {workflowLabel(workflow, t)}
+                    </p>}
+                    {provider.last_error && (provider.status === "error" || !workflowByProvider[provider.id]) && <p className="text-destructive">{provider.last_error}</p>}
+                    {provider.qualification_pause_code && !workflowByProvider[provider.id] && <div>
+                      <p className="text-warning">{t("qualificationFlow.paused")} · {t(`compatibility.reasons.${provider.qualification_pause_code}`, { defaultValue: t("qualificationFlow.providerInterrupted") })}</p>
+                      <p className="text-muted-foreground">{t("qualificationFlow.progress", { checked: provider.checked_models_count ?? 0, total: provider.candidate_models_count ?? provider.discovered_models_count })}</p>
+                    </div>}
+                    {cooldownMessage(provider.qualification_retry_at) && <p className="text-warning">{cooldownMessage(provider.qualification_retry_at)}</p>}
+                    <div className="provider-compact-links">
+                      <details className="motion-expand provider-compact-details">
+                        <summary>{t("refinement.providerDetails")}</summary>
+                        <p>{t("qualificationFlow.counts", { limited: provider.limited_models_count ?? 0, unavailable: provider.unavailable_models_count, pending: provider.pending_models_count ?? provider.transient_models_count })}</p>
+                        {(!provider.qualification_pause_code || workflowByProvider[provider.id]) && <p>{t("qualificationFlow.progress", { checked: provider.checked_models_count ?? 0, total: provider.candidate_models_count ?? provider.discovered_models_count })}</p>}
+                        {provider.pending_rechecks_count ? <p>{t("qualificationFlow.rechecks", { count: provider.pending_rechecks_count })}</p> : null}
+                        <p>{t("common.lastChecked")} · {provider.last_checked_at ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(provider.last_checked_at)) : t("common.never")}</p>
+                      </details>
+                      <Link className="provider-qualification-link" to={`/providers/${provider.id}/qualification`}>
+                        {t("providers.qualificationLink")}<ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
+                      </Link>
+                      {chatFirst && user?.is_admin && <Link className="provider-qualification-link" to={`/settings?${new URLSearchParams({ scope: `provider/${provider.id}`, control: "provider_rpm" })}`}>
+                        {t("chatFirst.providerPolicy")}<ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
+                      </Link>}
+                    </div>
+                    {activeProviderWork.current.has(provider.id) && workflowByProvider[provider.id]?.step === "verifying" &&
+                      <Button size="sm" variant="outline" className="justify-self-start" onClick={() => void stopQualification(provider.id)}>{t("qualificationFlow.stop")}</Button>}
+                    {!disabledProvider && provider.qualification_pause_code &&
+                      <Button size="sm" variant="outline" className="justify-self-start" disabled={busy !== null} onClick={() => void runDiscoveryWorkflow(provider, false, true)}>{t("qualificationFlow.continue")}</Button>}
+                  </div>
+                  <footer>
+                    <div className="studio-provider-actions provider-compact-actions">
+                      {chatFirst && <>
+                        <Button size="sm" variant="outline" disabled={busy !== null} onClick={event => openEdit(provider, event.currentTarget)}>
+                          <Pencil aria-hidden="true" className="size-4" />{t("uiCopy.edit")}
+                        </Button>
+                        <Button size="sm" variant="outline" disabled={busy !== null || disabledProvider} onClick={() => void testConnection(provider)}>
+                          <TestTube2 aria-hidden="true" className="size-4" />{t("providers.test")}
+                        </Button>
+                      </>}
+                      <Button size="sm" variant="outline" disabled={busy !== null || disabledProvider} onClick={() => void discover(provider)}>
+                        <RefreshCw aria-hidden="true" className={busy === `discover:${provider.id}` ? "size-4 discovery-icon" : "size-4"} />{t("providers.discover")}
+                      </Button>
+                      <Button size="sm" variant="ghost" aria-expanded={expandedProviders.has(provider.id)} aria-controls={expandedProviders.has(provider.id) ? `models-${provider.id}` : undefined} disabled={busy !== null} onClick={() => void viewModels(provider)}>
+                        {expandedProviders.has(provider.id) ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+                        {t(expandedProviders.has(provider.id) ? "providers.hideModels" : "providers.viewModels")}
+                      </Button>
+                      <OverflowActions>
+                        {!chatFirst && <Button variant="ghost" disabled={busy !== null || disabledProvider} onClick={() => void testConnection(provider)}><TestTube2 className="size-4" />{t("providers.test")}</Button>}
+                        <Button variant="ghost" disabled={busy !== null} onClick={() => void toggleProvider(provider)}>{t(disabledProvider ? "chatFirst.enableProvider" : "chatFirst.disableProvider")}</Button>
+                        {!disabledProvider && !provider.qualification_pause_code && <Button variant="ghost" disabled={busy !== null} onClick={() => void runDiscoveryWorkflow(provider, false, true)}>{t("qualificationFlow.continue")}</Button>}
+                        <Button variant="ghost" className="text-destructive" disabled={busy !== null} onClick={() => setDeletingProvider(provider)}><Trash2 className="size-4" />{t("uiCopy.delete")}</Button>
+                      </OverflowActions>
+                    </div>
+                  </footer>
+                </article>
+                {expandedProviders.has(provider.id) ? <div id={`models-${provider.id}`} className="motion-reveal studio-provider-catalog">
+                  {!chatFirst && <VerificationProgress id={provider.id} onStop={() => void stopQualification(provider.id)} />}
+                  <ModelCatalog models={modelsByProvider[provider.id] ?? []} disabled={busy !== null || disabledProvider} onVerify={model => void verifySingle(provider, model)} showPolicy={chatFirst && user?.is_admin} />
+                </div> : null}
+                </li>
+              )})}
+        </ul>
       )}
+      {!loading && providers.length > 0 && !matching.length && <p role="status" className="p-4 text-muted-foreground">{t("phase41.noProviders")}</p>}
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent>
+      <Dialog open={dialogOpen} onOpenChange={open => { setDialogOpen(open); if (!open) setNewKey(null) }}>
+        <DialogContent className={chatFirst ? "cf-provider-dialog" : "studio-provider-dialog orbit-provider-setup"} onCloseAutoFocus={event => {
+          if (editTrigger.current?.isConnected && !editTrigger.current.disabled) {
+            event.preventDefault()
+            editTrigger.current.focus()
+          }
+        }}>
           <DialogHeader>
             <DialogTitle>{editing ? t("uiCopy.editProvider") : t("uiCopy.addProvider")}</DialogTitle>
             <DialogDescription>{t("uiCopy.providerCredentialHelp")}</DialogDescription>
           </DialogHeader>
           <form onSubmit={submit}>
+            <div className={chatFirst ? undefined : "orbit-setup-columns"}>
+            {!chatFirst && <div className="orbit-setup-illustration"><ConnectionSignal key={form.provider_type} state={busy === "save" ? "active" : "idle"} /><strong key={form.provider_type} className="motion-reveal">{providerLabels[form.provider_type]}</strong></div>}
             <div className="space-y-4">
               <div className="space-y-2"><Label htmlFor="provider-name">{t("uiCopy.name")}</Label><Input id="provider-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="OpenAI Main" required autoFocus /></div>
               <div className="space-y-2"><Label htmlFor="provider-type">{t("uiCopy.providerType")}</Label><Select id="provider-type" value={form.provider_type} onChange={(e) => setProviderType(e.target.value as ProviderType)}><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="openrouter">OpenRouter</option><option value="cerebras">Cerebras</option><option value="openai_compatible">Custom OpenAI-compatible</option><option value="ollama">Ollama</option></Select></div>
@@ -451,24 +624,32 @@ export function ProvidersPage() {
               {form.provider_type !== "ollama" ? (
                 <div className="space-y-2">
                   <Label htmlFor="provider-secret">Secret</Label>
-                  <Select id="provider-secret" value={form.secret_id ?? ""} onChange={(e) => setForm({ ...form, secret_id: e.target.value || null })} required>
+                  <Select id="provider-secret" value={form.secret_id ?? ""} onChange={(e) => setForm({ ...form, secret_id: e.target.value || null })} required={!newKey} disabled={Boolean(newKey)}>
                     <option value="" disabled>{t("uiCopy.selectASavedSecret")}</option>
                     {secrets.map((secret) => <option key={secret.id} value={secret.id}>{secret.name} · {secret.masked_value}</option>)}
                   </Select>
-                  {secrets.length === 0 ? <p className="text-xs text-warning">{can("manage_secrets") ? <Link className="underline underline-offset-2" to="/secrets">{t("onboarding.saveSecret")}</Link> : t("uiCopy.askAnAdministratorToSaveProviderCredentialsInSecretsFirst")}</p> : null}
+                  {chatFirst && canManageSecrets && <Button type="button" size="sm" variant="outline" onClick={() => setNewKey(newKey ? null : { name: "", value: "" })} aria-expanded={Boolean(newKey)}>{t(newKey ? "uiCopy.selectASavedSecret" : "chatFirst.addProviderKey")}</Button>}
+                  {newKey && <div className="space-y-2">
+                    <Label htmlFor="provider-key-name">{t("chatFirst.providerKeyName")}</Label>
+                    <Input id="provider-key-name" value={newKey.name} onChange={event => setNewKey({ ...newKey, name: event.target.value })} maxLength={120} required />
+                    <Label htmlFor="provider-key-value">{t("chatFirst.providerKeyValue")}</Label>
+                    <Input id="provider-key-value" type="password" autoComplete="off" value={newKey.value} onChange={event => setNewKey({ ...newKey, value: event.target.value })} required />
+                  </div>}
+                  {secrets.length === 0 && !newKey ? <p className="text-xs text-warning">{canManageSecrets ? <Link className="underline underline-offset-2" to="/secrets">{t("onboarding.saveSecret")}</Link> : t("uiCopy.askAnAdministratorToSaveProviderCredentialsInSecretsFirst")}</p> : null}
                 </div>
               ) : null}
 
-              {form.provider_type === "ollama" || form.provider_type === "openai" || form.provider_type === "openai_compatible" ? (
+              {form.provider_type !== "gemini" ? (
                 <div className="space-y-2">
-                  <Label htmlFor="provider-base-url">Base URL {form.provider_type === "openai" ? t("uiCopy.optional") : ""}</Label>
-                  <Input id="provider-base-url" type="url" value={form.base_url ?? ""} onChange={(e) => setForm({ ...form, base_url: e.target.value || null })} placeholder={form.provider_type === "ollama" ? "http://localhost:11434" : "https://api.example.com/v1"} required={form.provider_type !== "openai"} />
+                  <Label htmlFor="provider-base-url">Base URL {["ollama", "openai_compatible"].includes(form.provider_type) ? "" : t("uiCopy.optional")}</Label>
+                  <Input id="provider-base-url" type="url" value={form.base_url ?? ""} onChange={(e) => setForm({ ...form, base_url: e.target.value || null })} placeholder={form.provider_type === "ollama" ? "http://localhost:11434" : "https://api.example.com/v1"} required={["ollama", "openai_compatible"].includes(form.provider_type)} />
                 </div>
               ) : null}
             </div>
+            </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>{t("uiCopy.cancel")}</Button>
-              <Button type="submit" disabled={busy !== null || (form.provider_type !== "ollama" && !form.secret_id)}>{busy === "save" ? t("uiCopy.saving") : editing ? t("uiCopy.saveChanges") : t("uiCopy.addProvider")}</Button>
+              <Button type="button" variant="outline" onClick={() => { setDialogOpen(false); setNewKey(null) }}>{t("uiCopy.cancel")}</Button>
+              <Button type="submit" disabled={busy !== null || (form.provider_type !== "ollama" && !(newKey ? newKey.name.trim() && newKey.value.trim() : form.secret_id))}>{busy === "save" ? t("uiCopy.saving") : editing ? t("uiCopy.saveChanges") : t("uiCopy.addProvider")}</Button>
             </DialogFooter>
           </form>
         </DialogContent>

@@ -34,7 +34,7 @@ export function RunArtifacts({ runId, artifacts }: { runId: string; artifacts: L
       <p className="mt-1 break-all text-xs text-muted-foreground">{item.type} · {item.operation} · {item.path ?? "—"} · {item.producer_role} · {item.size_bytes} B</p>
       <p className="mt-1 font-mono text-xs text-muted-foreground" title={item.sha256}>SHA-256 {item.sha256.slice(0, 12)}…</p>
       {item.body_available ? <div className="mt-2 flex gap-3">{previewable(item) ? <button className="text-sm text-primary hover:underline" onClick={() => void open(item, false)}>{t("liveV2.preview")}</button> : null}<button className="text-sm text-primary hover:underline" onClick={() => void open(item, true)}>{t("liveV2.download")}</button></div> : null}
-      {preview?.id === item.artifact_id ? <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-3 font-mono text-xs">{preview.text}</pre> : null}
+      {preview?.id === item.artifact_id ? <pre className="artifact-preview-motion mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-3 font-mono text-xs">{preview.text}</pre> : null}
     </article>)}</div> : <p className="mt-5 text-sm text-muted-foreground">{t("liveV2.noArtifacts")}</p>}
   </section>
 }

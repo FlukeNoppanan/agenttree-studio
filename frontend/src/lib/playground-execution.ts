@@ -59,12 +59,19 @@ export function displayResult(output: unknown): unknown {
  * clear a still-waiting request. Completed Runs never display live waiting. */
 export function waitingProviderRequests(events: LiveEvent[]): LiveEvent[] {
   const waiting = new Map<string, LiveEvent>()
+  const rateLimit = new Map<string, Record<string, unknown>>()
   for (const event of events) {
     if (!event.type.startsWith('provider.')) continue
     const meta = operationInfo(event)
     const key = typeof meta.traffic_request_id === 'string' ? meta.traffic_request_id : `${event.agent_id ?? 'system'}:${meta.model ?? ''}:${meta.strategy ?? ''}`
-    if (['provider.wait.started', 'provider.retry.scheduled', 'provider.rate_limited'].includes(event.type)) waiting.set(key, event)
-    else if (['provider.wait.resumed', 'provider.request.dispatched', 'provider.request.completed', 'provider.request.failed', 'provider.wait.deferred'].includes(event.type)) waiting.delete(key)
+    if (event.type === 'provider.rate_limited') rateLimit.set(key, meta)
+    else if (event.type === 'provider.wait.started' || event.type === 'provider.retry.scheduled') {
+      const previous = rateLimit.get(key)
+      waiting.set(key, previous ? { ...event, payload: { ...event.payload, metadata: { ...previous, ...meta } } } : event)
+    } else if (['provider.wait.resumed', 'provider.request.dispatched', 'provider.request.completed', 'provider.request.failed', 'provider.wait.deferred', 'provider.retry.stopped'].includes(event.type)) {
+      waiting.delete(key)
+      rateLimit.delete(key)
+    }
   }
   return [...waiting.values()]
 }

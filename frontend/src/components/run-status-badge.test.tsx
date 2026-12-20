@@ -10,11 +10,11 @@ beforeEach(async () => { await i18n.changeLanguage("en") })
 
 describe("Run presentation", () => {
   it.each([
-    ["completed", "partial", "partial", "warning"],
+    ["completed", "partial", "completed", "success"],
     ["completed", "completed", "completed", "success"],
     ["completed", "passed", "completed", "success"],
-    ["completed", "revision_limit_reached", "revisionLimit", "warning"],
-    ["completed", "failed", "failedOutcome", "destructive"],
+    ["completed", "revision_limit_reached", "completed", "success"],
+    ["completed", "failed", "completed", "success"],
     ["running", "partial", "running", "info"],
     ["failed", "completed", "failed", "destructive"],
     ["cancelled", "partial", "cancelled", "secondary"],
@@ -23,18 +23,18 @@ describe("Run presentation", () => {
   ] as const)("%s with outcome %s displays %s", (status, final_status, display, variant) => {
     expect(runPresentation({ status, final_status })).toMatchObject({ status: display, variant })
   })
-  it("uses legacy and dashboard outcomes while preferring the explicit final outcome", () => {
-    expect(runPresentation({ status: "completed", output: { core_status: "partial" } }).status).toBe("partial")
-    expect(runPresentation({ status: "completed", result_state: "partial" }).status).toBe("partial")
+  it("keeps legacy Core outcomes as diagnostics without replacing lifecycle labels", () => {
+    expect(runPresentation({ status: "completed", output: { core_status: "partial" } }).status).toBe("completed")
+    expect(runPresentation({ status: "completed", result_state: "partial" }).status).toBe("completed")
     expect(runPresentation({ status: "completed", final_status: "completed", output: { core_status: "partial" } }).status).toBe("completed")
     expect(runPresentation({ status: "completed", result_state: "PROVIDER_RATE_LIMIT" }).status).toBe("completed")
     expect(runPresentation({ status: "completed" }).status).toBe("completed")
   })
-  it.each([['en', 'Partial'], ['th', 'ผลลัพธ์บางส่วน']])("localizes the primary partial badge in %s without a competing success badge", async (language, label) => {
+  it.each([['en', 'Completed'], ['th', 'สำเร็จ']])("localizes Completed in %s when legacy Core reported partial", async (language, label) => {
     await i18n.changeLanguage(language)
     render(<RunStatusBadge status="completed" final_status="partial" />)
     expect(screen.getByText(label)).toBeInTheDocument()
-    expect(screen.queryByText(language === "en" ? "Completed" : "สำเร็จ")).not.toBeInTheDocument()
+    expect(screen.queryByText(language === "en" ? "Partial" : "ผลลัพธ์บางส่วน")).not.toBeInTheDocument()
   })
   it("keeps explicit repair evidence as a notice alongside terminal failure", () => {
     const events = [event("structured_decision.validation_failed"), event("structured_decision.repair.succeeded")]

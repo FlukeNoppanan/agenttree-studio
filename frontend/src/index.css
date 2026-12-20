@@ -3,34 +3,34 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --sidebar-width: 232px;
-  --app-topbar-height: 56px;
-  --radius-panel: 8px;
-  --radius-control: 6px;
-  --background: #F3F2EF;
-  --foreground: #292D31;
-  --foreground-secondary: #535B60;
-  --card: #FCFCFA;
-  --card-foreground: #292D31;
-  --primary: #505D7C;
-  --primary-hover: #404C68;
-  --primary-active: #344059;
+  --sidebar-width: 248px;
+  --app-topbar-height: 64px;
+  --radius-panel: 14px;
+  --radius-control: 9px;
+  --background: #F2F4FA;
+  --foreground: #161A31;
+  --foreground-secondary: #3C435C;
+  --card: #FFFFFF;
+  --card-foreground: #161A31;
+  --primary: #513AC5;
+  --primary-hover: #412CB0;
+  --primary-active: #382694;
   --primary-foreground: #FFFFFF;
-  --secondary: #EAECE8;
-  --secondary-foreground: #41494F;
-  --muted: #EAECE8;
-  --muted-foreground: #646D71;
-  --accent: #E6E9ED;
-  --accent-foreground: #455371;
-  --border: #D5D9D7;
-  --border-strong: #8C979A;
-  --ring: #647498;
-  --sidebar: #E7EAE7;
-  --sidebar-border: #CFD5D2;
-  --sidebar-foreground: #30383D;
-  --sidebar-muted: #5D696E;
-  --sidebar-active: #D6DDDE;
-  --sidebar-hover: #DDE2DE;
+  --secondary: #ECEFF7;
+  --secondary-foreground: #343B57;
+  --muted: #EAEDF6;
+  --muted-foreground: #545D75;
+  --accent: #EBE8FC;
+  --accent-foreground: #423098;
+  --border: #DBE0ED;
+  --border-strong: #7D86A0;
+  --ring: #654DE0;
+  --sidebar: #12172D;
+  --sidebar-border: #303955;
+  --sidebar-foreground: #F7F8FF;
+  --sidebar-muted: #AAB4D3;
+  --sidebar-active: #29274D;
+  --sidebar-hover: #232A45;
   --success: #3E7055;
   --success-subtle: #E7EEE7;
   --warning: #886322;
@@ -42,12 +42,12 @@
   --info: #496D86;
   --info-subtle: #E7EDF1;
   --earth: #697269;
-  --root-agent: #626080;
-  --manager-agent: #367778;
-  --specialist-agent: #587461;
-  --elevated: #FFFFFF;
-  --input: #F7F8F5;
-  --input-border: #8C979A;
+  --root-agent: #553EBE;
+  --manager-agent: #13706F;
+  --specialist-agent: #2F7556;
+  --elevated: #FAFBFF;
+  --input: #F7F8FD;
+  --input-border: #7D86A0;
   --surface: var(--card);
   --surface-secondary: var(--secondary);
   --surface-elevated: var(--elevated);
@@ -62,30 +62,30 @@
 }
 
 .dark {
-  --background: #1B2023;
-  --foreground: #ECF0EC;
-  --foreground-secondary: #C4CDCD;
-  --card: #262D31;
-  --card-foreground: #ECF0EC;
-  --primary: #B3BDDA;
-  --primary-hover: #C9D1E8;
-  --primary-active: #9EAACD;
-  --primary-foreground: #252E43;
-  --secondary: #30393D;
-  --secondary-foreground: #D7DFDE;
-  --muted: #30393D;
-  --muted-foreground: #A5B2B4;
-  --accent: #37414D;
-  --accent-foreground: #CFD6E8;
-  --border: #465157;
-  --border-strong: #7C8E95;
-  --ring: #B3BDDA;
-  --sidebar: #222A2D;
-  --sidebar-border: #3D4B50;
-  --sidebar-foreground: #ECF0EC;
-  --sidebar-muted: #A5B2B4;
-  --sidebar-active: #38464D;
-  --sidebar-hover: #303D42;
+  --background: #101427;
+  --foreground: #F1F3FF;
+  --foreground-secondary: #C9CFE5;
+  --card: #181D34;
+  --card-foreground: #F1F3FF;
+  --primary: #BEAEFF;
+  --primary-hover: #D1C5FF;
+  --primary-active: #AD99FF;
+  --primary-foreground: #22174C;
+  --secondary: #252C47;
+  --secondary-foreground: #DBDFF2;
+  --muted: #252C47;
+  --muted-foreground: #B3BDD9;
+  --accent: #302855;
+  --accent-foreground: #DDD2FF;
+  --border: #343C58;
+  --border-strong: #8290B4;
+  --ring: #BEAEFF;
+  --sidebar: #101327;
+  --sidebar-border: #2D3550;
+  --sidebar-foreground: #F7F8FF;
+  --sidebar-muted: #AAB4D3;
+  --sidebar-active: #2A254F;
+  --sidebar-hover: #202642;
   --success: #A4CBB0;
   --success-subtle: #2D3E35;
   --warning: #DFBE7F;
@@ -97,12 +97,12 @@
   --info: #AAC7D8;
   --info-subtle: #2E404C;
   --earth: #BDC5B8;
-  --root-agent: #C0BDD9;
-  --manager-agent: #A1CDCA;
-  --specialist-agent: #B0CDB8;
-  --elevated: #354146;
-  --input: #20282B;
-  --input-border: #7C8E95;
+  --root-agent: #C8B8FF;
+  --manager-agent: #71DCD4;
+  --specialist-agent: #9ADAB4;
+  --elevated: #252D48;
+  --input: #14192E;
+  --input-border: #8290B4;
   --surface: var(--card);
   --surface-secondary: var(--secondary);
   --surface-elevated: var(--elevated);
@@ -235,27 +235,6 @@
   .studio-tabs { display: flex; gap: .25rem; overflow-x: auto; border-bottom: 1px solid var(--border); }
   .studio-tabs > button { flex-shrink: 0; padding: .75rem 1rem; border-bottom: 2px solid transparent; }
   .studio-tabs > button[aria-selected="true"], .studio-tabs > button[aria-pressed="true"] { border-bottom-color: var(--primary); color: var(--primary); background: var(--accent); }
-  .topology { padding: 2rem 1rem; background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; }
-  .topology ul { display: flex; justify-content: center; width: max-content; min-width: 100%; padding-top: 2rem; }
-  .topology li { position: relative; display: flex; flex-direction: column; align-items: center; padding: 2rem .625rem 0; }
-  .topology li::before, .topology li::after { content: ""; position: absolute; top: 0; width: 50%; height: 2rem; border-top: 1.5px solid var(--muted-foreground); }
-  .topology li::before { right: 50%; }
-  .topology li::after { left: 50%; border-left: 1.5px solid var(--muted-foreground); }
-  .topology li:first-child::before, .topology li:last-child::after { border: 0; }
-  .topology li:only-child::before { border: 0; }
-  .topology li:last-child::before { border-right: 1.5px solid var(--muted-foreground); }
-  .topology li:only-child::after { border-left: 1.5px solid var(--muted-foreground); }
-  .topology ul ul::before { content: ""; position: absolute; top: 0; left: 50%; height: 2rem; border-left: 1.5px solid var(--muted-foreground); }
-  .topology ul ul { position: relative; }
-  .topology > ul { padding-top: 0; }
-  .topology > ul > li { padding-top: 0; }
-  .topology > ul > li::before, .topology > ul > li::after { display: none; }
-  .agent-node { width: 9rem; height: 5.25rem; display: flex; align-items: center; gap: .625rem; text-align: left; border: 1px solid var(--border); border-radius: .5rem; background: var(--card); padding: .75rem; }
-  .agent-node [title] { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .agent-node:hover, .agent-node[aria-expanded="true"] { border-color: var(--primary); background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent); }
-  .agent-node[data-role="root"] { border-top: 3px solid var(--root-agent); }
-  .agent-node[data-role="manager"] { border-top: 3px solid var(--manager-agent); }
-  .agent-node[data-role="specialist"] { border-top: 3px solid var(--specialist-agent); }
   .execution-row { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem 0; border-bottom: 1px solid var(--border); }
   .execution-row:last-child { border-bottom: 0; }
 }
@@ -405,4 +384,29 @@
   .operational-page tbody tr:hover { background:color-mix(in srgb,var(--secondary) 55%,transparent); }
   .trace-marker { border-radius:4px; }
   .brand-emblem { border-radius:6px; }
+}
+
+.generation-progress {
+  appearance: none;
+  border: 0;
+  border-radius: 1rem;
+  background: linear-gradient(90deg, var(--muted) 20%, var(--primary) 50%, var(--muted) 80%) 0 / 250% 100%;
+  animation: generation-sweep 2.4s ease-in-out infinite alternate;
+}
+.generation-progress::-webkit-progress-bar { background: transparent; }
+@keyframes generation-sweep { to { background-position: 100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .generation-progress { animation: none; }
+}
+
+@layer base {
+  :root { --text-link: var(--primary); --text-link-hover: var(--primary-hover); }
+  :lang(th) :is(p, li, label, dt, dd, button, h1, h2, h3) { line-height: max(1.5em, 1lh); }
+  :is(.knowledge-center, .knowledge-detail, .monitor-panel) a:not([role=button], [class*="shadow"]) {
+    color: var(--text-link); text-underline-offset: .22em;
+  }
+  :is(.knowledge-center, .knowledge-detail, .monitor-panel) a:not([role=button], [class*="shadow"]):hover {
+    color: var(--text-link-hover); text-decoration: underline;
+  }
+  :is(a, button, input, select, textarea, summary):focus-visible { outline-offset: 2px; }
 }

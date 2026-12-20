@@ -108,7 +108,7 @@ export function CapabilitySelector({
         {value.length ? (
           <div className="flex flex-wrap gap-2">
             {value.map((capability) => (
-              <span key={capability} className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/8 px-2.5 py-1 text-xs font-medium text-primary">
+              <span key={capability} className="motion-chip inline-flex items-center gap-1 rounded-full border border-primary/20 bg-primary/8 px-2.5 py-1 text-xs font-medium text-primary">
                 {capability}
                 <button type="button" onClick={() => remove(capability)} className="rounded-full hover:bg-primary/10" aria-label={`Remove ${capability}`}><X className="size-3" /></button>
               </span>

@@ -15,7 +15,7 @@ export default defineConfig({
     },
   },
   server: {
-    host: "localhost",
+    host: process.env.AGENTTREE_STUDIO_BIND_HOST || "0.0.0.0",
     port: 5173,
     strictPort: true,
     proxy: {

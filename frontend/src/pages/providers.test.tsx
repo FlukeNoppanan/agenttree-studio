@@ -1,12 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { MemoryRouter } from "react-router-dom"
+import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { ProductExperience } from "@/components/chat-first/experience"
 import i18n from "@/i18n"
-import { api, type ProviderConnection, type ProviderModel } from "@/lib/api"
+import { api, type ProviderConnection, type ProviderModel, type QualificationJob } from "@/lib/api"
 import { ProvidersPage } from "@/pages/providers"
+import { QualificationPage } from "@/pages/qualification"
 
-vi.mock("@/auth", () => ({ useAuth: () => ({ can: () => true }) }))
+vi.mock("@/auth", () => ({ useAuth: () => ({ user: { id: "provider-admin", is_admin: true }, can: () => true }) }))
 
 function provider(id: string, name: string, provider_type: ProviderConnection["provider_type"] = "gemini"): ProviderConnection {
   return { id, name, provider_type, secret_id: null, base_url: null, status: "connected",
@@ -45,6 +47,7 @@ describe("Provider onboarding and model visibility", () => {
     vi.spyOn(api, "listProviders").mockResolvedValue(providers)
     vi.spyOn(api, "listSecrets").mockResolvedValue([])
     vi.spyOn(api, "listModels").mockResolvedValue(allModels)
+    vi.spyOn(api, "qualificationJob").mockResolvedValue(null)
     vi.spyOn(api, "discoverModelCatalog").mockResolvedValue(discovery(providers[0], allModels))
     vi.spyOn(api, "verifyProviderModel").mockImplementation(async (_providerId, modelId) => ({
       provider: { ...providers[0], models_count: 1 },
@@ -57,6 +60,31 @@ describe("Provider onboarding and model visibility", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add Provider" }))
     const types = [...(document.getElementById("provider-type") as HTMLSelectElement).options].map((item) => item.value)
     expect(types).toEqual(["openai", "gemini", "groq", "openrouter", "cerebras", "openai_compatible", "ollama"])
+  })
+
+  it("keeps provider controls and limits inside the Chat-first workspace", async () => {
+    const update = vi.spyOn(api, "updateProvider").mockResolvedValue({ ...providers[0], status: "disabled" })
+    render(<MemoryRouter initialEntries={["/providers?layout=chat-first"]}><Routes>
+      <Route element={<ProductExperience loading={null} />}><Route path="/providers" element={<ProvidersPage />} /></Route>
+    </Routes></MemoryRouter>)
+    await screen.findByRole("heading", { name: "Providers & models" })
+    const card = within(row("gemini"))
+    expect(card.getByRole("button", { name: "Edit" })).toBeVisible()
+    expect(card.getByRole("button", { name: "Test Connection" })).toBeVisible()
+    const navigation = within(screen.getByRole("complementary", { name: "Product navigation" }))
+    expect(navigation.getByRole("link", { name: "Conversations" })).toHaveAttribute("href", "/chat?panel=history")
+    expect(navigation.queryByRole("link", { name: /Search chats/ })).not.toBeInTheDocument()
+    expect(card.getByRole("link", { name: "Provider limits and fallback policy" })).toHaveAttribute("href", "/settings?scope=provider%2Fgemini&control=provider_rpm")
+    fireEvent.click(card.getByRole("button", { name: "View Models" }))
+    const ready = await screen.findByText("Ready Alpha")
+    expect(within(ready.closest("article")!).getByRole("link", { name: "Model context and token limits" }))
+      .toHaveAttribute("href", "/settings?scope=model%2FReady+Alpha&control=context_ceiling_tokens")
+    fireEvent.click(card.getByLabelText("More actions"))
+    fireEvent.click(card.getByRole("button", { name: "Disable provider" }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith("gemini", { enabled: false }))
+    expect(card.getByRole("button", { name: "Discover & Verify Models" })).toBeDisabled()
+    fireEvent.click(card.getByLabelText("More actions"))
+    expect(card.getByRole("button", { name: "Enable provider" })).toBeEnabled()
   })
 
   it("shows only usable models while retaining diagnostic data", async () => {
@@ -108,87 +136,84 @@ describe("Provider onboarding and model visibility", () => {
     expect(screen.getByText("Ready Delta")).toBeInTheDocument()
     expect(screen.getByText("Unavailable Beta")).toBeInTheDocument()
     await waitFor(() => expect(api.verifyProviderModel).toHaveBeenCalledTimes(4))
-    expect(within(row("gemini")).getByText("2 ready")).toBeInTheDocument()
+    expect(within(row("gemini")).getByText("2 models ready")).toBeInTheDocument()
     expect(screen.getByText(/Progress saved: 4 \/ 4/)).toBeInTheDocument()
   })
 
-  it("automatically tests, discovers, and verifies after saving a new Ollama provider", async () => {
+  function renderOnboarding() {
+    render(<MemoryRouter initialEntries={["/providers"]}><Routes>
+      <Route path="/providers" element={<ProvidersPage />} />
+      <Route path="/providers/:providerId/qualification" element={<QualificationPage />} />
+    </Routes></MemoryRouter>)
+  }
+  async function submitOllama() {
+    fireEvent.click(await screen.findByRole("button", { name: "Add Provider" }))
+    const dialog = screen.getByRole("dialog")
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Local Ollama" } })
+    fireEvent.change(within(dialog).getByLabelText("Provider type"), { target: { value: "ollama" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add provider" }))
+  }
+  const queued: QualificationJob = {
+    id:"job", state:"queued", current:null, phase:"connecting", completed:0, total:0,
+    started:new Date().toISOString(), finished:null, probe:null, passed:[], retry_at:null, reason:null,
+  }
+
+  it("shows active qualification on a collapsed Chat-first provider card", async () => {
+    vi.mocked(api.qualificationJob).mockImplementation(async id => id === "gemini" ? {
+      ...queued, state:"running", phase:"qualifying", current:"model-with-a-long-name", completed:1, total:3,
+    } : null)
+    render(<MemoryRouter initialEntries={["/providers?layout=chat-first"]}><Routes>
+      <Route element={<ProductExperience loading={null} />}><Route path="/providers" element={<ProvidersPage />} /></Route>
+    </Routes></MemoryRouter>)
+    await screen.findByRole("heading", { name: "Providers & models" })
+    const card = within(row("gemini"))
+    expect(await card.findByRole("progressbar")).toHaveAttribute("value", "1")
+    expect(card.getByText(/model-with-a-long-name/)).toBeVisible()
+    expect(card.getByRole("button", { name: "View Models" })).toHaveAttribute("aria-expanded", "false")
+    expect(api.listModels).not.toHaveBeenCalled()
+  })
+
+  it("starts one persistent onboarding job after saving the provider and opens progress", async () => {
     const callOrder: string[] = []
-    const saved = { ...provider("ollama", "Local Ollama", "ollama"), base_url: "http://localhost:11434", status: "not_configured" as const, models_count: 0 }
-    const connected = { ...saved, status: "connected" as const }
-    const models = [model("gemma4:e4b", "unknown", "ollama"), model("qwen3:1.7b", "unknown", "ollama")]
-    vi.spyOn(api, "createProvider").mockImplementation(async () => { callOrder.push("save"); return saved })
-    vi.spyOn(api, "testProvider").mockImplementation(async () => { callOrder.push("test"); return connected })
-    vi.mocked(api.discoverModelCatalog).mockImplementation(async () => { callOrder.push("discover"); return discovery(connected, models) })
-    vi.mocked(api.verifyProviderModel).mockImplementation(async (_id, modelId) => {
-      callOrder.push(`verify:${modelId}`)
-      return {
-        provider: { ...connected, models_count: callOrder.filter((item) => item.startsWith("verify:")).length },
-        model: { ...models.find((item) => item.model_id === modelId)!, qualification_status: "qualified", qualification_message: "Ready to use" },
-      }
-    })
-
-    render(<MemoryRouter><ProvidersPage /></MemoryRouter>)
-    fireEvent.click(await screen.findByRole("button", { name: "Add Provider" }))
-    const dialog = screen.getByRole("dialog")
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Local Ollama" } })
-    fireEvent.change(within(dialog).getByLabelText("Provider type"), { target: { value: "ollama" } })
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add provider" }))
-
-    await screen.findByText("Local Ollama")
-    await waitFor(() => expect(within(row("ollama")).getByText("2 ready")).toBeInTheDocument())
-    expect(screen.getAllByText("gemma4:e4b")).toHaveLength(2)
-    expect(screen.getAllByText("qwen3:1.7b")).toHaveLength(2)
-    expect(within(row("ollama")).getByText("Connected")).toBeInTheDocument()
-    expect(within(row("ollama")).getByText("2 ready")).toBeInTheDocument()
-    expect(callOrder).toEqual(["save", "test", "discover", "verify:gemma4:e4b", "verify:qwen3:1.7b"])
-  })
-
-  it("shows each model as verifying before its result arrives", async () => {
-    const saved = { ...provider("ollama", "Local Ollama", "ollama"), base_url: "http://localhost:11434", status: "not_configured" as const, models_count: 0 }
-    const connected = { ...saved, status: "connected" as const }
-    const candidate = model("qwen3:1.7b", "unknown", "ollama")
-    let finishVerification!: (result: Awaited<ReturnType<typeof api.verifyProviderModel>>) => void
-    vi.spyOn(api, "createProvider").mockResolvedValue(saved)
-    vi.spyOn(api, "testProvider").mockResolvedValue(connected)
-    vi.mocked(api.discoverModelCatalog).mockResolvedValue(discovery(connected, [candidate]))
-    vi.mocked(api.verifyProviderModel).mockImplementation(() => new Promise((resolve) => { finishVerification = resolve }))
-
-    render(<MemoryRouter><ProvidersPage /></MemoryRouter>)
-    fireEvent.click(await screen.findByRole("button", { name: "Add Provider" }))
-    const dialog = screen.getByRole("dialog")
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Local Ollama" } })
-    fireEvent.change(within(dialog).getByLabelText("Provider type"), { target: { value: "ollama" } })
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add provider" }))
-
-    expect(await screen.findByText("Verifying qwen3:1.7b (1/1)…")).toBeInTheDocument()
-    expect(screen.queryAllByText("qwen3:1.7b", { exact: true }).every(element => element.closest("details")?.open === false)).toBe(true)
-    expect(within(row("ollama")).getByText("Verifying qwen3:1.7b (1/1)…")).toBeInTheDocument()
-    finishVerification({
-      provider: { ...connected, models_count: 1 },
-      model: { ...candidate, qualification_status: "qualified", qualification_message: "Ready to use" },
-    })
-    expect(await within(row("ollama")).findByText("1 ready")).toBeInTheDocument()
-    expect(within(document.getElementById("models-ollama")!).getByText("AgentTree Ready")).toBeInTheDocument()
-  })
-
-  it("does not discover or verify models when automatic connection testing fails", async () => {
     const saved = { ...provider("ollama", "Local Ollama", "ollama"), status: "not_configured" as const }
-    const failed = { ...saved, status: "error" as const, last_error: "Ollama connection test failed (could not connect to server)" }
-    vi.spyOn(api, "createProvider").mockResolvedValue(saved)
-    vi.spyOn(api, "testProvider").mockRejectedValue(new Error(failed.last_error!))
-    vi.mocked(api.listProviders).mockResolvedValue([failed])
+    vi.spyOn(api,"createProvider").mockImplementation(async () => { callOrder.push("save"); return saved })
+    vi.spyOn(api,"onboardProvider").mockImplementation(async () => { callOrder.push("onboard"); return queued })
+    vi.spyOn(api,"getProvider").mockResolvedValue(saved)
+    vi.spyOn(api,"qualificationJob").mockResolvedValue(queued)
+    renderOnboarding()
+    await submitOllama()
+    expect(await screen.findByRole("progressbar")).not.toHaveAttribute("value")
+    expect(screen.getByText("Local Ollama")).toBeInTheDocument()
+    expect(callOrder).toEqual(["save","onboard"])
+    expect(api.onboardProvider).toHaveBeenCalledWith("ollama")
+    expect(api.verifyProviderModel).not.toHaveBeenCalled()
+  })
 
-    render(<MemoryRouter><ProvidersPage /></MemoryRouter>)
-    fireEvent.click(await screen.findByRole("button", { name: "Add Provider" }))
-    const dialog = screen.getByRole("dialog")
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Local Ollama" } })
-    fireEvent.change(within(dialog).getByLabelText("Provider type"), { target: { value: "ollama" } })
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add provider" }))
+  it("shows the active model, probe and measured progress on the qualification route", async () => {
+    const saved = provider("ollama", "Local Ollama", "ollama")
+    vi.spyOn(api,"createProvider").mockResolvedValue(saved)
+    vi.spyOn(api,"onboardProvider").mockResolvedValue(queued)
+    vi.spyOn(api,"getProvider").mockResolvedValue(saved)
+    vi.spyOn(api,"qualificationJob").mockResolvedValue({...queued, state:"running", phase:"qualifying",
+      current:"qwen3:1.7b", probe:"manager_review", completed:1, total:3})
+    renderOnboarding()
+    await submitOllama()
+    expect(await screen.findByText(/qwen3:1.7b.*Manager Review/i)).toBeInTheDocument()
+    const indicator = await screen.findByRole("progressbar")
+    expect(indicator).toHaveAttribute("max","3")
+    expect(indicator).toHaveAttribute("value","1")
+    expect(screen.getByRole("link",{name:"Continue in background"})).toBeInTheDocument()
+  })
 
-    expect(await screen.findByText(/Connection failed — Ollama connection test failed/)).toBeInTheDocument()
-    expect(within(row("ollama")).getByText("Error")).toBeInTheDocument()
-    expect(within(row("ollama")).getByRole("button", { name: "Test Connection" })).toBeEnabled()
+  it("shows credential guidance when connection testing fails without client-side probes", async () => {
+    const saved = provider("ollama", "Local Ollama", "ollama")
+    vi.spyOn(api,"createProvider").mockResolvedValue(saved)
+    vi.spyOn(api,"onboardProvider").mockResolvedValue(queued)
+    vi.spyOn(api,"getProvider").mockResolvedValue({...saved,status:"error"})
+    vi.spyOn(api,"qualificationJob").mockResolvedValue({...queued,state:"failed",reason:"connection_failed"})
+    renderOnboarding()
+    await submitOllama()
+    expect(await screen.findByText("Check the endpoint and credentials in Providers.")).toBeInTheDocument()
     expect(api.discoverModelCatalog).not.toHaveBeenCalled()
     expect(api.verifyProviderModel).not.toHaveBeenCalled()
   })
@@ -206,6 +231,7 @@ describe("Provider onboarding and model visibility", () => {
     expect(within(row("ollama")).getByText("Connected")).toBeInTheDocument()
     expect(api.verifyProviderModel).not.toHaveBeenCalled()
 
+    fireEvent.click(within(row("ollama")).getByLabelText("More actions"))
     fireEvent.click(within(row("ollama")).getByRole("button", { name: "Test Connection" }))
     expect(await within(row("ollama")).findByText("Connected")).toBeInTheDocument()
     expect(api.testProvider).toHaveBeenCalledWith("ollama")
@@ -233,26 +259,19 @@ describe("Provider onboarding and model visibility", () => {
     const updated = { ...ollama, base_url: "http://host.docker.internal:11434", status: "not_configured" as const }
     vi.mocked(api.listProviders).mockResolvedValue([ollama])
     vi.spyOn(api, "updateProvider").mockResolvedValue(updated)
-    vi.spyOn(api, "testProvider").mockResolvedValue({ ...updated, status: "connected" })
-    const models = [model("qwen3:1.7b", "unknown", "ollama")]
-    vi.mocked(api.discoverModelCatalog).mockResolvedValue(discovery({ ...updated, status: "connected" }, models))
-    vi.mocked(api.verifyProviderModel).mockResolvedValue({
-      provider: { ...updated, status: "connected", models_count: 1 },
-      model: { ...models[0], qualification_status: "qualified", qualification_message: "Ready to use" },
-    })
-
-    render(<MemoryRouter><ProvidersPage /></MemoryRouter>)
+    vi.spyOn(api,"onboardProvider").mockResolvedValue(queued)
+    vi.spyOn(api,"getProvider").mockResolvedValue(updated)
+    vi.spyOn(api,"qualificationJob").mockResolvedValue(queued)
+    renderOnboarding()
     await screen.findByText("Ollama Main")
     fireEvent.click(within(row("ollama")).getByRole("button", { name: "Edit" }))
     const dialog = screen.getByRole("dialog")
     fireEvent.change(within(dialog).getByLabelText("Base URL"), { target: { value: updated.base_url } })
     fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }))
 
-    await waitFor(() => expect(within(row("ollama")).getByText("Connected")).toBeInTheDocument())
+    expect(await screen.findByRole("progressbar")).toBeInTheDocument()
     expect(api.updateProvider).toHaveBeenCalledWith("ollama", expect.objectContaining({ base_url: updated.base_url }))
-    expect(api.testProvider).toHaveBeenCalledWith("ollama")
-    expect(api.discoverModelCatalog).toHaveBeenCalledWith("ollama")
-    expect(api.verifyProviderModel).toHaveBeenCalledWith("ollama", "qwen3:1.7b")
+    expect(api.onboardProvider).toHaveBeenCalledWith("ollama")
   })
 
   it("ignores duplicate manual discovery clicks while a catalog request is running", async () => {
@@ -305,6 +324,7 @@ describe("Provider onboarding and model visibility", () => {
     fireEvent.click(within(row("gemini")).getByRole("button", { name: "Discover & Verify Models" }))
     await screen.findByText(/Qualification paused · progress saved/)
     expect(api.verifyProviderModel).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button",{name:/Other Models/}))
     expect(screen.getByText("Ready Alpha")).toBeVisible()
   })
 
@@ -332,8 +352,9 @@ it('Continue resumes Pending without discovery or retesting fresh results',async
  vi.spyOn(api,'verifyProviderModel').mockResolvedValue({provider:providers[0],model:{...pending,qualification_status:'limited'}})
  render(<MemoryRouter><ProvidersPage/></MemoryRouter>)
  await screen.findByText('Gemini Main')
+ fireEvent.click(within(row('gemini')).getByLabelText("More actions"))
  fireEvent.click(within(row('gemini')).getByRole('button',{name:'Continue qualification'}))
- await waitFor(()=>expect(api.verifyProviderModel).toHaveBeenCalledWith('gemini',pending.model_id))
+ await waitFor(()=>expect(api.verifyProviderModel).toHaveBeenCalledWith('gemini',pending.model_id,false))
  expect(api.verifyProviderModel).toHaveBeenCalledTimes(1)
  expect(api.discoverModelCatalog).not.toHaveBeenCalled()
  expect(await screen.findByText('Finished')).toBeVisible()
@@ -350,6 +371,24 @@ it.each(['en','th'])('Connected Provider shows persisted paused progress in %s',
  expect(within(row('gemini')).getByText(new RegExp(i18n.t('qualificationFlow.paused')))).toBeVisible()
  expect(within(row('gemini')).getByRole('button',{name:i18n.t('qualificationFlow.continue')})).toBeEnabled()
 })
+
+it("shows a persisted Provider cooldown and does not dispatch an early Continue", async () => {
+  await i18n.changeLanguage("en")
+  const provider = { ...providers[0], qualification_pause_code: "provider_rate_limited",
+    qualification_retry_at: new Date(Date.now() + 120_000).toISOString() }
+  const start = vi.spyOn(api, "startProviderQualification")
+  const verify = vi.spyOn(api, "verifyProviderModel")
+  vi.spyOn(api, "listProviders").mockResolvedValue([provider])
+  vi.spyOn(api, "listSecrets").mockResolvedValue([])
+  render(<MemoryRouter><ProvidersPage /></MemoryRouter>)
+  await screen.findByText("Gemini Main")
+  const panel = within(row("gemini"))
+  expect(panel.getByText(/Qualification is rate limited. Retry after/)).toBeVisible()
+  fireEvent.click(panel.getByRole("button", { name: "Continue qualification" }))
+  expect(start).not.toHaveBeenCalled()
+  expect(verify).not.toHaveBeenCalled()
+})
+
 it('can stop qualification while its current real request is pending',async()=>{
  await i18n.changeLanguage('en')
  const pending=model('Stop Probe','unknown')
@@ -362,6 +401,7 @@ it('can stop qualification while its current real request is pending',async()=>{
  vi.spyOn(api,'verifyProviderModel').mockReturnValue(new Promise(resolve=>{complete=resolve}))
  render(<MemoryRouter><ProvidersPage/></MemoryRouter>)
  await screen.findByText('Gemini Main')
+ fireEvent.click(within(row('gemini')).getByLabelText("More actions"))
  fireEvent.click(within(row('gemini')).getByRole('button',{name:'Continue qualification'}))
  fireEvent.click(await screen.findByRole('button',{name:'Stop qualification'}))
  expect(api.stopProviderQualification).toHaveBeenCalledWith('gemini')

@@ -28,7 +28,7 @@ describe("Account sections and legacy route", () => {
   it("redirects a bookmarked My Trees route to read-only Tree Access", async () => {
     mount(member, "/my-trees")
     expect(await screen.findByText("Coding Assistant")).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "Tree Access" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("tab", { name: "Access" })).toHaveAttribute("aria-selected", "true")
     expect(screen.queryByRole("button", { name: /grant|all trees/i })).not.toBeInTheDocument()
   })
 
@@ -37,7 +37,7 @@ describe("Account sections and legacy route", () => {
     const profile = await screen.findByRole("tab", { name: "Profile" })
     fireEvent.keyDown(profile, { key: "ArrowLeft" })
     expect(screen.getByRole("tab", { name: "API Keys" })).toHaveAttribute("aria-selected", "true")
-    fireEvent.click(screen.getByRole("tab", { name: "Tree Access" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Access" }))
     expect(await screen.findByText("Administrator access · All Trees")).toBeInTheDocument()
   })
 
@@ -47,6 +47,15 @@ describe("Account sections and legacy route", () => {
     expect(screen.getByText(/Permissions determine what you can do/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("tab", { name: "API Keys" }))
     expect(screen.getByText(/API keys are unavailable/)).toBeInTheDocument()
+  })
+
+  it("saves only the display name in the self-service form", async () => {
+    const save = vi.spyOn(api, "updateProfile").mockResolvedValue({ ...member, display_name: "QA name" })
+    mount(member)
+    fireEvent.change(await screen.findByRole("textbox", { name: "Display name" }), { target: { value: "QA name" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save profile" }))
+    expect(await screen.findByText("Profile saved.")).toBeInTheDocument()
+    expect(save).toHaveBeenCalledWith("QA name")
   })
 
   it("does not offer API key creation or self-grant to a user without Tree permission", async () => {

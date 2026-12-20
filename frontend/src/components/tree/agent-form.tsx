@@ -36,9 +36,16 @@ export function AgentForm({ value, onChange, providers, modelCatalogs, agentType
           ...value,
           provider_connection_id: providerId,
           model_id: providerId === value.provider_connection_id ? value.model_id : null,
+          fallback_models: providerId === value.provider_connection_id ? value.fallback_models : [],
         })}
-        onModelChange={(modelId) => update("model_id", modelId)}
+        onModelChange={(modelId) => onChange({...value,model_id:modelId,
+          fallback_models:value.fallback_models?.filter(candidate=>candidate !== modelId)})}
+        fallback={agentType !== "specialist" ? {mode:value.fallback_policy ?? "inherit", models:value.fallback_models ?? [],
+          onChange:(mode,models)=>onChange({...value,fallback_policy:mode,fallback_models:models})} : undefined}
       />
+      {agentType === "root" && <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={value.tree_fallback_disabled ?? false} onChange={event=>update("tree_fallback_disabled",event.target.checked)} />{t("phase34.treeFallbackDisabled")}
+      </label>}
       <div className="space-y-2"><Label htmlFor={`instruction-${value.id}`}>{t("agents.systemInstruction")}</Label><Textarea id={`instruction-${value.id}`} value={value.system_instruction} onChange={(event) => update("system_instruction", event.target.value)} placeholder={t("designV3.instructionHelp")} className="min-h-32" /></div>
       <div className="space-y-2"><Label>{t("agents.capabilities")}</Label><CapabilitySelector value={value.capabilities} onChange={(items) => update("capabilities", items)} agentType={agentType} name={value.name} description={value.description} systemInstruction={value.system_instruction} providerConnectionId={value.provider_connection_id} modelId={value.model_id} /><p className="text-xs text-muted-foreground">{t("designV3.capabilityHelp")}</p></div>
       {reviewLabel ? (

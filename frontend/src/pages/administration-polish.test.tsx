@@ -1,3 +1,4 @@
+import { AuthProvider } from "@/auth"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
@@ -40,7 +41,7 @@ describe("scoped administration polish", () => {
   })
   it("refreshes actual system-health service and switches the existing locale", async () => {
     const get = vi.spyOn(api, "getSystemHealth").mockResolvedValue(health)
-    render(<SettingsPage />)
+    render(<AuthProvider><SettingsPage /></AuthProvider>)
     expect(await screen.findByText("PostgreSQL")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: i18n.t("settings.refresh") }))
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2))

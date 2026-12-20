@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type LiveRun, type RunDetail, type LiveArtifact, type LiveEvent } from './api'
 import { emptyLiveModel, openRunStream, reduceLive, type LiveModel, type ConnectionState, type AgentDelta } from './run-live'
-import { isTerminal, emptyExecutionJournal, reduceExecution, type ExecutionJournal } from './playground-execution'
+import { isTerminal, emptyExecutionJournal, reduceExecution, operationInfo, type ExecutionJournal } from './playground-execution'
 
 export function usePlaygroundRun(runId: string | null, treeId: string) {
   const [run, setRun] = useState<LiveRun | null>(null), [detail, setDetail] = useState<RunDetail | null>(null)
@@ -61,9 +61,14 @@ export function usePlaygroundRun(runId: string | null, treeId: string) {
           if (!active || denied) return
           const fresh = event.sequence > live.cursor && !pending.some(a => a.event?.sequence === event.sequence)
           enqueue({ event })
-          if (fresh && event.type === 'operation.in_flight' && event.agent_id && ['manager.decompose', 'specialist.generate', 'specialist.revision'].includes(String((event.payload.metadata as Record<string, unknown> | undefined)?.operation_type))) {
-            setPulseTarget(undefined); window.clearTimeout(pulseTimer)
-            pulseTimer = window.setTimeout(() => { if (active && !denied) setPulseTarget(event.agent_id!); pulseTimer = window.setTimeout(() => { if (active && !denied) setPulseTarget(undefined) }, 600) }, 20)
+          // Only the Tool-start event identifies an actual connection used in execution.
+          if (fresh && event.type === "orchestration.tool_execution_started" && event.agent_id) {
+            const { tool_id: toolId } = operationInfo(event)
+            if (typeof toolId === "string") {
+              setPulseTarget(`attachment:${event.agent_id}:${toolId}`)
+              window.clearTimeout(pulseTimer)
+              pulseTimer = window.setTimeout(() => { if (active && !denied) setPulseTarget(undefined) }, 1100)
+            }
           }
           if (event.type.startsWith('execution.') && isTerminal(event.type.split('.').at(-1))) void refresh()
         }, onDelta: delta => { if (active && !denied) enqueue({ delta }) }, onConnection: state => { if (active && !denied) setConnection(state) }, onAuthorizationLost: deny,

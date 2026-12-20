@@ -1,3 +1,4 @@
+import { KeyRound } from "lucide-react"
 import { Link } from "react-router-dom"
 import { useEffect, useState, type FormEvent } from "react"
 import { useTranslation } from "react-i18next"
@@ -71,11 +72,12 @@ export function ApiKeysPanel({ enabled, canManageTrees = false }: { enabled: boo
   }
 
   return <section><div className="py-4"><CardTitle>{t("apiKeys.title")}</CardTitle><p className="text-sm text-muted-foreground">{t("apiKeys.description")}</p></div><div className="space-y-5">
-    <p className="text-sm text-muted-foreground">{t("baseline.keyDirection")}</p>
+    <div className="product-panel"><h3 className="product-section-title flex items-center gap-2"><KeyRound size={18} aria-hidden />{t("globalProduct.keyScope")}</h3>
+      <p className="product-muted">{t("apiKeys.inheritsPermissions")}</p><p className="product-muted">{t("baseline.keyDirection")}</p></div>
     {!enabled ? <p className="text-sm text-muted-foreground">{t("apiKeys.unavailable")}</p> : <>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <Button onClick={() => { setError(""); setDialogOpen(true) }}>{t("apiKeys.create")}</Button>
-      {loading ? <p role="status" className="text-sm text-muted-foreground">{t("apiKeys.loading")}</p> : keys.length ? <div className="divide-y divide-border border-y border-border">{keys.map(key => <div key={key.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div className="min-w-0"><p className="break-all font-medium">{key.name}</p><p className="text-xs text-muted-foreground">{t("apiKeys.created", { date: new Date(key.created_at).toLocaleString(i18n.language) })}</p><p className="text-xs text-muted-foreground">{t("apiKeys.lastUsed", { date: key.last_used_at ? new Date(key.last_used_at).toLocaleString(i18n.language) : t("apiKeys.neverUsed") })}</p></div><Button variant="outline" disabled={revoking !== null} onClick={() => void revoke(key.id)}>{revoking === key.id ? t("apiKeys.revoking") : t("apiKeys.revoke")}</Button></div>)}</div> : <p className="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">{t("apiKeys.empty")}</p>}
+      {loading ? <p role="status" className="text-sm text-muted-foreground">{t("apiKeys.loading")}</p> : keys.length ? <div className="product-result-list">{keys.map(key => <div key={key.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div className="min-w-0"><p className="break-all font-medium">{key.name}</p><span className="product-muted">{t("auth.active")} · {t("globalProduct.keyScope")}</span><p className="text-xs text-muted-foreground">{t("apiKeys.created", { date: new Date(key.created_at).toLocaleString(i18n.language) })}</p><p className="text-xs text-muted-foreground">{t("apiKeys.lastUsed", { date: key.last_used_at ? new Date(key.last_used_at).toLocaleString(i18n.language) : t("apiKeys.neverUsed") })}</p></div><Button variant="outline" disabled={revoking !== null} onClick={() => void revoke(key.id)}>{revoking === key.id ? t("apiKeys.revoking") : t("apiKeys.revoke")}</Button></div>)}</div> : <p className="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">{t("apiKeys.empty")}</p>}
     </>}
     <Dialog open={dialogOpen} onOpenChange={open => { if (!open) closeDialog() }}><DialogContent><DialogHeader><DialogTitle>{raw ? t("apiKeys.createdTitle") : t("apiKeys.create")}</DialogTitle><DialogDescription>{raw ? t("apiKeys.once") : t("apiKeys.inheritsPermissions")}</DialogDescription></DialogHeader>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

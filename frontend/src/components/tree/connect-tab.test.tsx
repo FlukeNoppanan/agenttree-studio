@@ -9,7 +9,6 @@ import { api, type TreeDetail } from "@/lib/api"
 
 const auth = vi.hoisted(() => ({ can: vi.fn<(permission: string) => boolean>(() => true) }))
 vi.mock("@/auth", () => ({ useAuth: () => ({ can: auth.can }) }))
-vi.mock("@/components/tree/agent-hierarchy", () => ({ AgentHierarchy: () => null }))
 vi.mock("@/components/test-run-dialog", () => ({ TestRunDialog: () => null }))
 
 const tree = { id: "tree-123", name: "Ready Tree", status: "ready", description: "",
@@ -53,7 +52,23 @@ describe("Tree Connect", () => {
     vi.spyOn(api, "listProviders").mockResolvedValue([])
     render(<MemoryRouter initialEntries={["/trees/tree-123?tab=connect"]}><Routes><Route path="/trees/:treeId" element={<TreeDetailPage />} /></Routes></MemoryRouter>)
     await screen.findByText("Async API · Recommended")
-    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(screen.getByLabelText("More actions"))
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("aria-current", "page")
+  })
+
+  it("merges the legacy Agents URL into Overview without loading secondary run history", async () => {
+    vi.spyOn(api, "getTree").mockResolvedValue(tree)
+    vi.spyOn(api, "listTools").mockResolvedValue([])
+    vi.spyOn(api, "listProviders").mockRejectedValue(new Error("Catalog unavailable"))
+    const runs = vi.spyOn(api, "listTreeRuns").mockResolvedValue([])
+    render(<MemoryRouter initialEntries={["/trees/tree-123?tab=agents"]}><Routes><Route path="/trees/:treeId" element={<TreeDetailPage />} /></Routes></MemoryRouter>)
+    expect(await screen.findByRole("heading", { name: "Team structure" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Agents" })).not.toBeInTheDocument()
+    expect(runs).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByLabelText("More actions"))
+    fireEvent.click(screen.getByRole("button", { name: "Runs" }))
+    expect(await screen.findByText("Run history")).toBeInTheDocument()
+    expect(runs).toHaveBeenCalledOnce()
   })
 
   it("uses browser origin behind the proxy and rejects internal hostnames", () => {

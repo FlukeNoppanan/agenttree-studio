@@ -81,11 +81,11 @@ export function TreeLivePage() {
   ) ?? [], [snapshot, filter, search])
 
   if (!snapshot && !error) return <Skeleton className="h-96 w-full" />
-  return <div className="space-y-6">
+  return <div className="orbit-tree-live space-y-6">
     <button className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary" onClick={() => navigate(`/trees/${treeId}`)}><ArrowLeft className="size-4" />{t("live.backToTree")}</button>
     {error ? <Notice tone="error" message={error} onDismiss={() => setError(null)} /> : null}
     {snapshot ? <>
-      <header className="border-b border-border pb-5">
+      <header className="orbit-live-summary pb-5">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">{t("live.title")}</p>
         <div className="mt-2 flex flex-wrap items-center gap-3"><h1 className="text-3xl font-semibold tracking-tight">{snapshot.tree_name}</h1><Badge variant={snapshot.runtime_status === "running" ? "success" : snapshot.runtime_status === "error" ? "destructive" : "secondary"}>{t(`runtimeState.${snapshot.runtime_status}`)}</Badge></div>
         {snapshot.runtime_status === "unavailable" ? <p className="mt-3 max-w-3xl text-sm text-muted-foreground">{t("designV3.runtimeHelp")}</p> : null}

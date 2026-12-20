@@ -1,8 +1,10 @@
+import { TechnologyArt } from "@/components/technology/technology-art"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { ArrowRight, Boxes, Eye, Pencil, Trash2 } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 
+import { creationUrl } from "@/lib/creation-navigation"
 import { Notice } from "@/components/notice"
 import { PageHeader } from "@/components/page-header"
 import { Badge } from "@/components/ui/badge"
@@ -90,8 +92,8 @@ export function TemplatesPage() {
     } catch (error) { setNotice({ tone: "error", message: error instanceof Error ? error.message : t("templatesV3.deleteError") }) }
     finally { setBusy(null) }
   }
-  async function useTemplate(template: TreeTemplate) {
-    navigate(`/trees/new/visual?template=${encodeURIComponent(template.id)}`)
+  function useTemplate(template: TreeTemplate) {
+    navigate(creationUrl("/trees/new/visual", "templates", { template: template.id }))
   }
 
   return <div className="space-y-4">
@@ -104,16 +106,17 @@ export function TemplatesPage() {
       {(search || difficulty !== "all" || category !== "all") && <Button variant="ghost" onClick={() => { setSearch(""); setDifficulty("all"); setCategory("all") }}>{t("ecosystem.clearFilters")}</Button>}
     </div>
     {notice ? <Notice {...notice} onDismiss={() => setNotice(null)} /> : null}
-    {loading ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{[1, 2, 3].map(item => <div key={item} className="h-44 animate-pulse rounded-md border border-border bg-muted/30" />)}</div> : grouped.length ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-      {grouped.map(template => <article key={template.id} className="flex min-w-0 flex-col rounded-md border border-border bg-card p-3.5" aria-label={templateText(template, "name")}>
-        <div className="flex items-center gap-2"><Boxes className="size-4 shrink-0 text-primary" /><h2 className="min-w-0 flex-1 text-sm font-semibold">{templateText(template, "name")}</h2><Badge variant="secondary">{t(`templatesV3.types.${template.template_type}`)}</Badge></div>
+    {loading ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{[1, 2, 3].map(item => <div key={item} className="h-44 motion-skeleton rounded-md border border-border bg-muted/30" />)}</div> : grouped.length ? <div className="motion-grid grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {grouped.map(template => <article key={template.id} className="motion-card tech-section tech-interactive flex min-w-0 flex-col rounded-md border border-border bg-card p-3.5" aria-label={templateText(template, "name")}>
+        <TechnologyArt kind="layers" location="template-card" seed={template.id} className="tech-corner" />
+        <div className="flex items-center gap-2"><Boxes className="motion-card-icon size-4 shrink-0 text-primary" /><h2 className="min-w-0 flex-1 text-sm font-semibold">{templateText(template, "name")}</h2><Badge variant="secondary">{t(`templatesV3.types.${template.template_type}`)}</Badge></div>
         <p className="mt-1.5 line-clamp-2 text-xs leading-5 text-muted-foreground">{templateText(template, "description")}</p>
         {typeof template.definition.metadata.difficulty === "string" && <div className="mt-2"><Badge variant="secondary">{t(`ecosystem.difficulty.${template.definition.metadata.difficulty}`)}</Badge></div>}
         <p className="mt-2 text-xs text-muted-foreground">{t("templatesV3.agentsCount", { count: template.agent_count })} · {t("templatesV3.managersCount", { count: template.manager_count })} · {t("templatesV3.specialistsCount", { count: template.specialist_count })}</p>
         <p className="mt-1 text-xs text-muted-foreground">{categoryName(template.category)}{template.definition.tool_requirements?.length ? ` · ${template.definition.tool_requirements.map(tool => toolDisplayName(tool.catalog_key)).join(' · ')}` : ''}</p>
         <div className="mt-auto flex flex-wrap justify-end gap-1 pt-3">
           <Button variant="ghost" size="sm" onClick={() => setPreview(template)}><Eye className="size-3.5" />{t("templatesV3.preview")}</Button>
-          <Button size="sm" onClick={() => void useTemplate(template)}>{t("templatesV3.use")}<ArrowRight className="size-3.5" /></Button>
+          <Button size="sm" onClick={() => useTemplate(template)}>{t("templatesV3.use")}<ArrowRight className="size-3.5" /></Button>
           {template.template_type === "user" ? <><Button variant="ghost" size="sm" aria-label={t("templatesV3.edit")} onClick={() => openEdit(template)}><Pencil className="size-3.5" /></Button><Button variant="ghost" size="sm" aria-label={t("templatesV3.delete")} onClick={() => setDeleting(template)}><Trash2 className="size-3.5 text-destructive" /></Button></> : null}
         </div>
       </article>)}
@@ -128,7 +131,7 @@ export function TemplatesPage() {
             <section className="rounded-lg border border-border p-4"><h3 className="text-sm font-semibold">{t("templateSetupV1.requirements")}</h3>{(preview.definition.tool_requirements ?? []).length ? preview.definition.tool_requirements.map(tool => <div key={tool.id} className="mt-2"><div className="flex items-center gap-2"><p className="text-sm font-medium">{toolDisplayName(tool.catalog_key)}</p><Badge variant={tool.requirement === "required" ? "warning" : "secondary"}>{t(`templateSetupV1.${tool.requirement}`)}</Badge></div><p className="text-xs text-muted-foreground">{toolDescription(tool.catalog_key, tool.reason)}</p></div>) : <p className="mt-2 text-sm text-muted-foreground">{t("templatesV3.none")}</p>}</section>
             <section className="space-y-3 rounded-lg border border-border p-4"><div><h3 className="text-sm font-semibold">{t("templatesV3.input")}</h3><p className="text-sm text-muted-foreground">{preview.definition.trigger ? t(`templatesV3.triggerTypes.${preview.definition.trigger.trigger_type}`, { defaultValue: preview.definition.trigger.trigger_type }) : t("templatesV3.none")}</p></div><div><h3 className="text-sm font-semibold">{t("templatesV3.output")}</h3><p className="text-sm text-muted-foreground">{preview.definition.output ? `${t(`templatesV3.outputTypes.${preview.definition.output.output_type}`, { defaultValue: preview.definition.output.output_type })} · ${t(`templatesV3.deliveryTypes.${preview.definition.output.delivery_type}`, { defaultValue: preview.definition.output.delivery_type })}` : t("templatesV3.none")}</p></div></section>
           </div>
-          <DialogFooter><Button variant="outline" onClick={() => setPreview(null)}>{t("common.close")}</Button><Button disabled={busy === preview.id} onClick={() => void useTemplate(preview)}>{t("templatesV3.use")}<ArrowRight className="size-4" /></Button></DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setPreview(null)}>{t("common.close")}</Button><Button disabled={busy === preview.id} onClick={() => useTemplate(preview)}>{t("templatesV3.use")}<ArrowRight className="size-4" /></Button></DialogFooter>
         </> : null}
       </DialogContent>
     </Dialog>

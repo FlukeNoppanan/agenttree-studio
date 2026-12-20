@@ -6,27 +6,28 @@ import { AuthProvider } from "@/auth"
 import { Sidebar } from "@/components/sidebar"
 import { AppTopbar } from "@/components/app-topbar"
 import i18n from "@/i18n"
-import { api, type AccountInfo, type DashboardSummary, type MyDashboard, type StudioUser } from "@/lib/api"
+import { api, type AccountInfo, type OperationalSnapshot, type StudioUser } from "@/lib/api"
 import { LoginPage } from "@/pages/auth-pages"
 import { AccountPage } from "@/pages/account-page"
 import { DashboardPage } from "@/pages/dashboard"
+import { SystemHealthPage } from "@/pages/system-health"
 import { UsersPage } from "@/pages/users"
 
 const base: StudioUser = { id: "user-1", username: "user01", is_admin: false, is_primary_admin: false,
   is_active: true, must_change_password: false, permissions: ["use_trees"], allowed_tree_ids: ["tree-1"], tree_access_mode: "selected",
   created_at: "2026-09-25T00:00:00Z", updated_at: "2026-09-25T00:00:00Z", last_login_at: "2026-09-25T01:00:00Z" }
 const primary = { ...base, id: "admin-1", username: "admin", is_admin: true, is_primary_admin: true, permissions: [] }
-const limited: MyDashboard = { trees_count: 1, available_trees: [{ id: "tree-1", name: "Coding Assistant", status: "ready" }],
-  providers_count: null, ready_models_count: null, tools_count: null, runs_count: null, recent_runs: [], secrets_count: null }
-const global: DashboardSummary = { metrics: {
-  trees: { total: 2, ready: 1, draft: 1 }, runs: { total: 3, today: 1, running: 0, completed: 3, failed: 0, success_rate: 100 },
-  providers: { total: 1, connected: 1, usable_models: 1 }, tools: { total: 2, connected: 2, enabled: 2 }, users: 4,
-}, recent_runs: [], trees: [], providers: [], needs_attention: [] }
+const snapshot: OperationalSnapshot = {
+  infrastructure: {status:"degraded",studio_api:{available:true, version:null, detail:null},agenttree:{available:true,version:null,error:null},
+    database:{available:false,version:null,detail:null},migrations:{current:null,head:"0019",up_to_date:false},
+    backend_version:"0.1.0",frontend_version:"0.1.0",runtime:{platform:"Linux",python_version:"3.12"}},
+  monitor:null,
+}
 
-function mount(page: "dashboard" | "account" | "users", user: StudioUser) {
+function mount(page: "dashboard" | "account" | "users" | "system-health", user: StudioUser) {
   vi.spyOn(api, "me").mockResolvedValue(user)
   return render(<AuthProvider><MemoryRouter initialEntries={[`/${page}`]}><Sidebar /><AppTopbar /><Routes>
-    <Route path="dashboard" element={<DashboardPage />} />
+    <Route path="dashboard" element={<DashboardPage />} /><Route path="system-health" element={<SystemHealthPage/>}/>
     <Route path="account" element={<AccountPage />} />
     <Route path="users" element={<UsersPage />} />
     <Route path="login" element={<LoginPage />} />
@@ -38,7 +39,7 @@ describe("Primary Admin and account-aware UI", () => {
   beforeEach(async () => { vi.restoreAllMocks(); await i18n.changeLanguage("en") })
 
   it("keeps forbidden routes out of navigation and marks the active route", async () => {
-    vi.spyOn(api, "myDashboard").mockResolvedValue(limited)
+    vi.spyOn(api, "workspaceCatalog").mockResolvedValue({trees:[{id:"tree-1",name:"Coding Assistant",description:"",ready:true}],cli_download:null,cli_version:"0.1.0"})
     mount("dashboard", base)
     await screen.findByText("Coding Assistant")
     expect(screen.queryByRole("link", { name: "Users" })).not.toBeInTheDocument()
@@ -48,6 +49,7 @@ describe("Primary Admin and account-aware UI", () => {
   })
 
   it("marks a management route active in both responsive navigation variants", async () => {
+    vi.spyOn(api, "accessProfiles").mockResolvedValue({profiles:[{id:"chat",permissions:["use_trees"]},{id:"developer",permissions:["manage_trees_agents","use_trees","view_executions","manage_providers_models","manage_tools_mcp"]},{id:"auditor",permissions:["view_executions"]}]})
     vi.spyOn(api, "listUsers").mockResolvedValue([primary])
     vi.spyOn(api, "listTrees").mockResolvedValue([])
     mount("users", primary)
@@ -56,6 +58,7 @@ describe("Primary Admin and account-aware UI", () => {
   })
 
   it("labels Primary Admin and hides delete/deactivate controls", async () => {
+    vi.spyOn(api, "accessProfiles").mockResolvedValue({profiles:[{id:"chat",permissions:["use_trees"]},{id:"developer",permissions:["manage_trees_agents","use_trees","view_executions","manage_providers_models","manage_tools_mcp"]},{id:"auditor",permissions:["view_executions"]}]})
     vi.spyOn(api, "listUsers").mockResolvedValue([primary])
     vi.spyOn(api, "listTrees").mockResolvedValue([])
     mount("users", primary)
@@ -88,10 +91,10 @@ describe("Primary Admin and account-aware UI", () => {
     vi.spyOn(api, "listTokens").mockResolvedValue([{ id: "key-1", name: "Coding IDE", created_at: "2026-09-25T00:00:00Z" }])
     mount("account", base)
     expect(await screen.findByText("Last Login")).toBeInTheDocument()
-    for (const label of ["Profile", "Security", "Tree Access", "API Keys"]) expect(screen.getByRole("tab", { name: label })).toBeInTheDocument()
+    for (const label of ["Profile", "Security", "Access", "API Keys"]) expect(screen.getByRole("tab", { name: label })).toBeInTheDocument()
     fireEvent.click(screen.getByRole("tab", { name: "Security" }))
     expect(screen.getByText("Session Expires")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("tab", { name: "Tree Access" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Access" }))
     expect(screen.getByText("Coding Assistant")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("tab", { name: "API Keys" }))
     expect(await screen.findByText("Coding IDE")).toBeInTheDocument()
@@ -99,11 +102,11 @@ describe("Primary Admin and account-aware UI", () => {
   })
 
   it("builds a nonempty use_trees dashboard from granted Trees only", async () => {
-    vi.spyOn(api, "myDashboard").mockResolvedValue(limited)
+    vi.spyOn(api, "workspaceCatalog").mockResolvedValue({trees:[{id:"tree-1",name:"Coding Assistant",description:"",ready:true}],cli_download:null,cli_version:"0.1.0"})
     const globalSpy = vi.spyOn(api, "getDashboardSummary")
     mount("dashboard", base)
     expect(await screen.findByText("Coding Assistant")).toBeInTheDocument()
-    expect(screen.getByText("Welcome back, user01")).toBeInTheDocument()
+    expect(screen.getByText("Hello, user01")).toBeInTheDocument()
     expect(screen.queryByText("Hidden Tree")).not.toBeInTheDocument()
     expect(screen.queryByText("Create Tree")).not.toBeInTheDocument()
     expect(screen.queryByText("Add Provider")).not.toBeInTheDocument()
@@ -113,28 +116,46 @@ describe("Primary Admin and account-aware UI", () => {
 
   it("shows a useful no-access state and localized Thai text", async () => {
     await i18n.changeLanguage("th")
-    vi.spyOn(api, "myDashboard").mockResolvedValue({ ...limited, trees_count: null, available_trees: [] })
+    vi.spyOn(api, "workspaceCatalog").mockResolvedValue({trees:[],cli_download:null,cli_version:"0.1.0"})
     mount("dashboard", { ...base, permissions: [], allowed_tree_ids: [] })
-    expect(await screen.findByText("ติดต่อผู้ดูแลระบบหากต้องการสิทธิ์เข้าถึง")).toBeInTheDocument()
-    expect(screen.getByText("ยินดีต้อนรับกลับ user01")).toBeInTheDocument()
+    expect(await screen.findByText("ยังไม่มี Tree ที่พร้อมใช้งานสำหรับบัญชีนี้ ติดต่อผู้ดูแลเพื่อเปิดสิทธิ์ให้คุณ เมนูแอปยังใช้งานได้ตามปกติ")).toBeInTheDocument()
+    expect(screen.getByText("สวัสดี user01")).toBeInTheDocument()
   })
 
-  it("shows authoritative Admin metrics and Create User action", async () => {
-    vi.spyOn(api, "getDashboardSummary").mockResolvedValue(global)
-    mount("dashboard", primary)
-    expect(await screen.findByText("Studio accounts")).toBeInTheDocument()
-    expect(screen.getByText("4")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Create User" })).toBeInTheDocument()
+  it("shows connection failure and unavailable telemetry without fetching the dashboard", async () => {
+    const monitor = vi.spyOn(api, "getOperationalSnapshot").mockResolvedValue(snapshot)
+    const dashboard = vi.spyOn(api, "getDashboardSummary")
+    mount("system-health", primary)
+    expect(await screen.findByRole("heading", {name:"System at a glance"})).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", {name:/^Infrastructure$/}))
+    expect(await screen.findByRole("heading", {name:"Infrastructure health"})).toBeInTheDocument()
+    expect(document.querySelector(".monitor-hero")).toHaveAttribute("data-system", "degraded")
+    expect(screen.getByRole("button", {name: /Database.*Unavailable/})).toBeVisible()
+    expect(screen.getAllByText(/Unavailable/).length).toBeGreaterThan(1)
+    expect(monitor).toHaveBeenCalled()
+    expect(dashboard).not.toHaveBeenCalled()
   })
 
-  it("keeps zero data honest and distinguishes the architecture reference from live activity", async () => {
-    vi.spyOn(api, "getDashboardSummary").mockResolvedValue({ ...global, metrics: { ...global.metrics,
-      trees: { total: 0, ready: 0, draft: 0 }, runs: { total: 0, today: 0, running: 0, completed: 0, failed: 0, success_rate: null },
-      providers: { total: 0, connected: 0, usable_models: 0 } } })
-    mount("dashboard", primary)
-    expect(await screen.findByText("No Runs yet")).toBeInTheDocument()
-    expect(screen.queryByText(/Success Rate:/)).not.toBeInTheDocument()
-    expect(screen.getByText(/Architecture reference/i)).toBeInTheDocument()
-    expect(screen.getByText(/Last checked state, not continuous uptime monitoring/)).toBeInTheDocument()
+  it("distinguishes observed zero counts from unavailable tokens and links a saved event", async () => {
+    vi.spyOn(api, "getOperationalSnapshot").mockResolvedValue({ ...snapshot, monitor: {
+      observed_at: new Date().toISOString(), runtime: {
+        runs_active: 0, runs_pending: 1, architect_active: 0, architect_queued: 0, qualification_active: 0,
+      }, worker: null,
+      event_streams: 0, provider_queue: null, heartbeats: [], qualification_jobs: [], providers: [],
+      providers_truncated: false, usage_truncated: false, usage: [{provider:"cerebras",model:"fixture",
+        requests:1,retries:0,reported_tokens:null,estimated_tokens:30}],
+      events:[{id:"event",kind:"provider.rate_limited",at:"2026-11-26T00:00:00Z",run_id:"run-1"}],
+    } })
+    mount("system-health", primary)
+    expect(await screen.findByText("Provider rate limited")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("Provider rate limited").closest("li")!.querySelector("summary")!)
+    expect(screen.getByRole("link", { name: "Open Run" })).toHaveAttribute("href", "/executions/run-1#execution-trace")
+    expect(screen.getAllByText("0").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0)
   })
+})
+it("uses the app dashboard for admins and puts Dashboard, Chat and Teams first",async()=>{
+ await i18n.changeLanguage("en");vi.spyOn(api,"workspaceCatalog").mockResolvedValue({trees:[{id:"tree-1",name:"My assistant",description:"",ready:true}],cli_download:null,cli_version:"0.1.0"});const monitoring=vi.spyOn(api,"getDashboardSummary")
+ mount("dashboard",primary);await screen.findByText("My assistant");expect(monitoring).not.toHaveBeenCalled()
+ for(const nav of screen.getAllByRole("navigation")){const links=Array.from(nav.querySelectorAll("a:not(.orbit-brand)"));expect(links.slice(0,3).map(link=>link.textContent)).toEqual(["Dashboard","Chat","Teams"]);expect(links.find(link=>link.textContent==="System Health")).toHaveAttribute("href","/system-health")}
 })

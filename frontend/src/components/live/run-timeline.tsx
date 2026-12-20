@@ -1,3 +1,4 @@
+import { motionEventState } from "@/components/motion/operational-states"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { LiveEvent, TreeDetail } from "@/lib/api"
@@ -20,7 +21,7 @@ function readable(type: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-export function RunTimeline({ model, tree, versionId }: { model: LiveModel; tree: TreeDetail | null; versionId: string }) {
+export function RunTimeline({ model, tree, versionId, active = false }: { model: LiveModel; tree: TreeDetail | null; versionId: string; active?: boolean }) {
   const { t, i18n } = useTranslation()
   const [inspected, setInspected] = useState<LiveEvent | null>(null)
   const agents = tree?.version.id === versionId ? tree.version.agents : []
@@ -57,14 +58,14 @@ export function RunTimeline({ model, tree, versionId }: { model: LiveModel; tree
       const parent = agents.find(item => item.id === agent?.parent_agent_id)
       return <section key={group.id} className="min-w-0 py-5">
       <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold uppercase tracking-widest text-primary">{t(`liveV2.role.${group.role}`, { defaultValue: group.role })}</span><h3 className="break-all text-base font-semibold">{group.name}</h3>{parent ? <span className="text-xs text-muted-foreground">↳ {parent.name}</span> : null}</div>
-      <div className="mt-3 space-y-2 border-l border-border pl-4">{group.events.map(event => {
+      <div className="mt-3 space-y-2 border-l border-border pl-4">{group.events.map((event,index) => {
         const meta = metadata(event)
         const category = kind(event)
         const subject = text(meta.subject ?? meta.tool_name ?? meta.tool_id ?? meta.operation ?? meta.status)
         const target = text(meta.to_manager_id ?? meta.target_agent_id ?? meta.target_id ?? meta.target)
         const thread = text(meta.thread_id)
-        return <button type="button" key={event.sequence} onClick={() => setInspected(event)} className="flex w-full min-w-0 flex-wrap items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary">
-          <span className="text-xs font-medium text-primary">{t(`liveV2.kind.${category}`)}</span><span className="break-all text-sm">{readable(event.type)}</span>
+        return <button type="button" key={event.sequence} onClick={() => setInspected(event)} data-event-state={motionEventState(event.type)} className={`${active && index >= group.events.length - 3 ? "motion-live-event " : ""}flex w-full min-w-0 flex-wrap items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary`}>
+          <span className="motion-event-kind text-xs font-medium text-primary">{t(`liveV2.kind.${category}`)}</span><span className="break-all text-sm">{readable(event.type)}</span>
           {subject ? <span className="break-words text-xs text-muted-foreground">{subject}</span> : null}{target ? <span className="text-xs text-muted-foreground">→ {target}</span> : null}{thread ? <span className="font-mono text-xs text-muted-foreground">#{thread.slice(0, 8)}</span> : null}
           {typeof meta.duration_ms === "number" ? <span className="text-xs text-muted-foreground">{Math.round(meta.duration_ms)} ms</span> : null}
           <time className="ml-auto text-xs text-muted-foreground" title={event.created_at}>{new Date(event.created_at).toLocaleTimeString(i18n.language)}</time>
@@ -76,6 +77,6 @@ export function RunTimeline({ model, tree, versionId }: { model: LiveModel; tree
       return <p key={event.sequence} className="mt-2 break-words text-sm">{event.agent_name ?? event.agent_id ?? t("liveV2.system")} → {text(meta.to_manager_id ?? meta.target_agent_id ?? meta.target_id ?? meta.target) ?? "—"}: {text(meta.subject) ?? readable(event.type)}</p>
     })}</div>)}</div></section> : null}
     {model.dropped ? <p className="text-xs text-warning">{t("liveV2.transientGap")}</p> : null}
-    {inspected ? <aside className="mt-4 border-t border-border pt-4"><div className="flex justify-between"><h3 className="font-semibold">{t("liveV2.eventInspector")}</h3><button className="text-sm text-primary" onClick={() => setInspected(null)}>{t("liveV2.close")}</button></div><p className="mt-2 text-xs">#{inspected.sequence} · {inspected.type} · {inspected.created_at}</p><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(inspected.payload, null, 2)}</pre></aside> : null}
+    {inspected ? <aside key={inspected.sequence} className="motion-reveal mt-4 border-t border-border pt-4"><div className="flex justify-between"><h3 className="font-semibold">{t("liveV2.eventInspector")}</h3><button className="text-sm text-primary" onClick={() => setInspected(null)}>{t("liveV2.close")}</button></div><p className="mt-2 text-xs">#{inspected.sequence} · {inspected.type} · {inspected.created_at}</p><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(inspected.payload, null, 2)}</pre></aside> : null}
   </section>
 }

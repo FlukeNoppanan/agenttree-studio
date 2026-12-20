@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { layoutTeamGraph } from "@/components/tree/team-graph-layout"
 import { AgentHierarchy } from "@/components/tree/agent-hierarchy"
 import i18n from "@/i18n"
 import { api, type ProviderConnection, type ProviderModel, type ToolConnection, type TreeDetail, type TreeTemplate } from "@/lib/api"
@@ -34,7 +35,8 @@ describe("Tree hierarchy and Agent details", () => {
     for (const name of ["Main Orchestrator", "Coding Manager", "Review Manager", "Backend Coder", "Security Reviewer"]) {
       expect(screen.getByRole("button", { name: new RegExp(name) })).toBeInTheDocument()
     }
-    expect(screen.getByRole("button", { name: /Backend Coder/ }).closest("[data-branch]")).toHaveAttribute("data-branch", "manager-a")
+    expect(canvas.querySelector('path[data-from="manager-a"][data-to="specialist-a"]')).toHaveAttribute("d", expect.stringContaining(" C "))
+    expect(canvas.querySelectorAll(".team-graph-node")).toHaveLength(tree.version.agents.length)
     expect(screen.getByRole("button", { name: /Security Reviewer/ })).toHaveAttribute("data-parent-id", "manager-b")
   })
 
@@ -46,7 +48,8 @@ describe("Tree hierarchy and Agent details", () => {
     fireEvent.click(node)
     expect(screen.getByTestId("agent-detail-drawer")).toBeInTheDocument()
     expect(screen.getByText("Production Provider")).toBeInTheDocument()
-    expect(screen.getByText("Ready Model")).toBeInTheDocument()
+    expect(screen.getByTestId("agent-detail-drawer")).toHaveTextContent("Ready Model")
+    fireEvent.click(screen.getByText(/Assigned Tools/))
     expect(screen.getByText("Filesystem MCP")).toBeInTheDocument()
     expect(screen.getByText("Coding Manager", { selector: "dd" })).toBeInTheDocument()
     expect(screen.queryByText(/api.key|credential|secret-value/i)).not.toBeInTheDocument()
@@ -57,7 +60,7 @@ describe("Tree hierarchy and Agent details", () => {
   it("renders Thai hierarchy labels without changing the configured names", async () => {
     await i18n.changeLanguage("th")
     render(<MemoryRouter><AgentHierarchy tree={tree} providers={providers} models={models} tools={tools} /></MemoryRouter>)
-    expect(screen.getByText("เลือก Agent เพื่อดูรายละเอียดการตั้งค่า")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "โครงสร้างทีม" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Main Orchestrator/ })).toBeInTheDocument()
   })
 
@@ -78,6 +81,22 @@ describe("Tree hierarchy and Agent details", () => {
     expect(JSON.stringify(tree)).toBe(before)
     fireEvent.keyDown(specialist, { key: "Home" })
     expect(root).toHaveFocus()
+  })
+
+  it("adapts to a narrow viewport and retains every configured connection and draft Agent", () => {
+    const agents = [...tree.version.agents, agent("disconnected", "Standalone", "specialist", "missing"),
+      agent("cycle-a", "Cycle A", "manager", "cycle-b"), agent("cycle-b", "Cycle B", "manager", "cycle-a"),
+      ...Array.from({ length: 20 }, (_, i) => agent(`extra-${i}`, `Extra ${i}`, "specialist", "manager-a"))]
+    const compact = layoutTeamGraph(agents, 280)
+    const wide = layoutTeamGraph(agents, 960)
+    const edges = agents.filter(child => agents.some(parent => parent.id === child.parent_agent_id)).length
+    expect(compact.nodes).toHaveLength(agents.length)
+    expect(wide.nodes).toHaveLength(agents.length)
+    expect(compact.edges).toHaveLength(edges)
+    expect(wide.edges).toHaveLength(edges)
+    expect(compact.nodes.every(node => node.x + node.width <= 280 && node.width >= 160)).toBe(true)
+    expect(wide.width).toBeGreaterThan(960)
+    expect(wide.edges.every(edge => edge.path.includes(" C "))).toBe(true)
   })
 
   it("offers editing only when the caller grants permission", () => {

@@ -19,6 +19,8 @@ describe("Model qualification and decision evidence", () => {
     await i18n.changeLanguage(locale)
     const retry = vi.fn()
     render(<ModelCatalog models={[model]} onVerify={retry} />)
+    expect(screen.queryByText("Limited")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button",{name:i18n.t("compatibility.otherModels",{count:1})}))
     expect(screen.getByText("Limited")).toBeInTheDocument()
     fireEvent.click(screen.getByText(i18n.t("compatibility.evidence")))
     expect(screen.getByText(i18n.t("compatibility.checks.decomposition"))).toBeInTheDocument()
@@ -33,6 +35,7 @@ describe("Model qualification and decision evidence", () => {
   })
   it("handles incomplete stored evidence without claiming Ready or crashing", () => {
     render(<ModelCatalog models={[{...model,metadata:{agenttree_qualification:{version:1}}}]} onVerify={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button",{name:/Other Models/}))
     expect(screen.getByText("Limited")).toBeInTheDocument()
     expect(screen.queryByText(i18n.t("compatibility.evidence"))).not.toBeInTheDocument()
   })

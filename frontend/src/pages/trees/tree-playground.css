@@ -27,3 +27,19 @@
 @keyframes playground-activity { from { opacity:.35; } to { opacity:1; } }
 
 @media(min-width:1101px) and (max-width:1400px) { .playground-workspace { grid-template-columns:minmax(235px,1fr) minmax(0,1.35fr) minmax(210px,.8fr); } .playground-test { padding:12px; } .playground-graph-header { flex-wrap:wrap; padding:12px; } }
+
+.orbit-playground-header { padding: 13px 16px; background: var(--orbit-white); border: 1px solid var(--orbit-line); border-radius: 16px; }
+.orbit-playground .playground-workspace { height: auto; grid-template-columns: minmax(0,1.8fr) minmax(260px,.85fr); gap: 13px; border: 0; border-radius: 0; background: transparent; box-shadow: none; overflow: visible; }
+.orbit-playground .playground-live { order: -1; min-height: 555px; background: var(--orbit-white); border: 1px solid var(--orbit-line); border-radius: 24px 24px 8px 24px; overflow: clip; }
+.orbit-playground .playground-test { max-height: max(555px,69vh); background: var(--orbit-white); border: 1px solid var(--orbit-line); border-radius: 20px; }
+.orbit-playground .playground-activity { grid-column: 1/-1; max-height: 285px; border: 1px solid var(--orbit-line); border-radius: 17px; background: var(--orbit-white); }
+.orbit-playground .playground-activity li { padding: 7px 9px; border-inline-start: 2px solid var(--orbit-line); }
+.orbit-playground .playground-graph { min-height: 430px; }
+.orbit-playground .playground-observer [data-execution-state=running] { outline: 3px solid var(--primary); outline-offset: 3px; }
+.orbit-playground .playground-observer [data-execution-state=completed] { border-color: var(--success); }
+.orbit-playground .playground-legend { background: var(--orbit-paper); }
+@media(max-width:810px) {
+  .orbit-playground .playground-workspace { grid-template-columns: minmax(0,1fr); }
+  .orbit-playground .playground-live { order: 0; min-height: 460px; }
+  .orbit-playground .playground-graph { min-height: 345px; }
+}

@@ -32,3 +32,23 @@ it('applies the saved Dark preference before authenticated shell mounting',()=>{
  localStorage.setItem('agenttree-theme','dark');applyInitialTheme();expect(document.documentElement).toHaveClass('dark')
  localStorage.setItem('agenttree-theme','light');applyInitialTheme();expect(document.documentElement).not.toHaveClass('dark')
 })
+
+it.each(["christmas-light", "christmas-night"])("migrates %s to the single midnight seasonal theme", previous => {
+  localStorage.setItem("agenttree-appearance", previous)
+  localStorage.setItem("agenttree-christmas-snow", "heavy")
+  localStorage.setItem("agenttree-christmas-quality", "eco")
+  applyInitialTheme()
+  expect(localStorage.getItem("agenttree-appearance")).toBe("christmas-wonderland")
+  expect(document.documentElement).toHaveClass("dark")
+  expect(document.documentElement).toHaveAttribute("data-season", "christmas")
+  expect(document.documentElement).toHaveAttribute("data-christmas-quality", "eco")
+  expect(document.documentElement).toHaveAttribute("data-christmas-snow", "heavy")
+})
+
+it.each(["light", "dark"])("honors explicit standard %s even with seasonal controls saved", theme => {
+  localStorage.setItem("agenttree-appearance", theme)
+  localStorage.setItem("agenttree-christmas-quality", "ultra")
+  applyInitialTheme()
+  expect(document.documentElement).toHaveAttribute("data-appearance", theme)
+  expect(document.documentElement).not.toHaveAttribute("data-season")
+})

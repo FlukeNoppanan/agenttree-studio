@@ -16,9 +16,10 @@ interface ProviderModelSelectorProps {
   modelId: string | null
   onProviderChange: (providerId: string | null) => void
   onModelChange: (modelId: string | null) => void
+  fallback?: {mode:"inherit"|"off"|"ordered";models:string[];onChange:(mode:"inherit"|"off"|"ordered",models:string[])=>void}
 }
 
-export function ProviderModelSelector({ providers, modelCatalogs, providerId, modelId, onProviderChange, onModelChange, role }: ProviderModelSelectorProps) {
+export function ProviderModelSelector({ providers, modelCatalogs, providerId, modelId, onProviderChange, onModelChange, role, fallback }: ProviderModelSelectorProps) {
   const { t } = useTranslation()
   const [models, setModels] = useState<ProviderModel[]>([])
   const [loading, setLoading] = useState(false)
@@ -83,8 +84,29 @@ export function ProviderModelSelector({ providers, modelCatalogs, providerId, mo
         {providerId && !loading && selected?.status === "connected" && readyModels.length === 0 && !error ? <p className="text-xs text-muted-foreground">{t("uiCopy.noVerifiedModelsHelp")}</p> : null}
         {savedModelIsMissing && !loading ? <div className="rounded-md border border-warning/25 bg-warning-subtle p-2 text-xs text-warning"><p className="font-medium">{t("trees.modelUnavailable")}</p><p className="mt-1">{t("trees.modelUnavailableHelp")}</p></div> : null}
         {chosenModel && role && !supportsAgentRole(chosenModel, role) && <p role="alert" className="text-xs text-destructive">{t("compatibility.roleBlocked", {role})}</p>}
+        {chosenModel && (role === "root" || role === "manager") && <p className="text-xs text-muted-foreground">{t("phase34.primaryBinding")}</p>}
         {chosenModel?.qualification_status === "limited" && <div role="status" className="rounded-md border border-warning/25 bg-warning-subtle p-2 text-xs"><p className="font-medium text-warning">{t("compatibility.limited")}</p><p className="mt-1">{t(role === "specialist" ? "compatibility.specialistWarning" : role && evidence?.roles[role] === "passed" ? "compatibility.rolePassed" : "compatibility.orchestrationWarning", { role: role ?? "Root / Manager" })}</p>{evidence && <p className="mt-1">{Object.entries(evidence.checks).filter(([, check]) => check.status !== "passed").map(([name, check]) => `${t(`compatibility.checks.${name}`)}: ${t(`compatibility.reasons.${check.reason_code}`, {defaultValue: t("compatibility.checkFailed")})}`).join(" · ")}</p>}<p className="mt-1">{t("compatibility.noFallback")}</p></div>}
       </div>
+      {fallback && modelId && providerId && role && <details className="rounded-md border border-border p-3 sm:col-span-2">
+        <summary className="cursor-pointer text-sm font-medium">{t("phase34.agentFallback")}</summary>
+        <div className="mt-3 space-y-2">
+          <Select aria-label={t("phase34.agentFallback")} value={fallback.mode} onChange={event=>fallback.onChange(event.target.value as typeof fallback.mode,fallback.models)}>
+            <option value="inherit">{t("phase34.inheritFallback")}</option><option value="off">{t("phase33.off")}</option><option value="ordered">{t("phase34.explicitFallback")}</option>
+          </Select>
+          {fallback.mode === "ordered" && Array.from({length:Math.min(4, fallback.models.length+1)}, (_, index)=><Select key={index}
+            aria-label={t("phase34.fallbackPosition",{number:index+1})} value={fallback.models[index] ?? ""} onChange={event=>{
+              const chosen = fallback.models.slice()
+              if (event.target.value) chosen[index] = event.target.value
+              else chosen.splice(index, 1)
+              fallback.onChange("ordered",chosen)
+            }}>
+            <option value="">{t("phase34.fallbackPosition",{number:index+1})}</option>
+            {fallback.models[index] && !readyModels.some(model=>model.model_id === fallback.models[index]) && <option value={fallback.models[index]} disabled>{fallback.models[index]}</option>}
+            {readyModels.filter(model=>model.model_id !== modelId && supportsAgentRole(model,role) &&
+              (fallback.models[index] === model.model_id || !fallback.models.includes(model.model_id))).map(model=><option value={model.model_id} key={model.id}>{model.display_name ?? model.model_id}</option>)}
+          </Select>)}
+        </div>
+      </details>}
     </div>
   )
 }

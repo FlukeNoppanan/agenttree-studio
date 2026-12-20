@@ -10,6 +10,9 @@ export interface TraceActivity {
   outcome: "activity" | "success" | "warning" | "error"
 }
 const known: Record<string, [string, string]> = {
+  "structured_decision.model_switch": ["modelSwitch", "recovery"],
+  "structured_decision.context_compacted": ["contextCompacted", "recovery"],
+  "provider.token_budget.rejected": ["tokenRejected", "recovery"],
   "provider.request.queued": ["trafficrequest_queued", "traffic"],
   "provider.request.dispatched": ["trafficrequest_dispatched", "traffic"],
   "provider.request.completed": ["trafficrequest_completed", "traffic"],
@@ -70,6 +73,9 @@ const known: Record<string, [string, string]> = {
   "artifact.staged": ["artifactStaged", "resource"],
   "artifact.committed": ["artifactCommitted", "resource"],
   "output.final.available": ["output", "synthesis"],
+  "candidate.subtask.selected": ["candidateSubtask", "managerReview"],
+  "candidate.final.selected": ["candidateSelected", "rootReview"],
+  "execution.deadline.reached": ["deadlineReached", "execution"],
 }
 const infrastructure = /^(operation\.(prepared|in_flight|committed|reused)|execution\.(checkpoint\.saved|phase\.(started|completed))|structured_decision\.decision_attempt)$/
 function scalar(value: unknown): string | null {
@@ -122,12 +128,17 @@ export function traceActivities(events: TraceEvent[], tree?: TreeDetail | null):
     add("tool", meta.tool_name ?? meta.tool_id)
     add("provider", meta.provider)
     add("model", meta.model)
+    add("originalModel", meta.original_model)
+    add("remainingCalls", meta.remaining_calls)
+    if (event.event_type === "structured_decision.model_switch") add("reason", meta.reason)
     add("wait", meta.wait_seconds)
     add("category", meta.category)
     if (meta.rate_limit && typeof meta.rate_limit === "object") { const limit = meta.rate_limit as Record<string, unknown>; add("limitKind", limit.kind); add("limitScope", limit.scope) }
     add("duration", meta.duration_ms)
     add("review", meta.review_number)
     add("revision", meta.requested_revision_number ?? meta.revision_number)
+    add("selectedRound", meta.selected_round)
+    if (event.event_type.startsWith("candidate.")) add("selectionStop", meta.stop_reason)
     add("outcome", meta.status)
     add("feedback", meta.feedback)
     add("strategy", meta.strategy)

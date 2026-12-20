@@ -22,7 +22,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     catch { setUser(null) }
     finally { setLoading(false) }
   }, [])
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    void refresh()
+    const onFocus = () => { void refresh() }
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [refresh])
   useEffect(() => {
     const expired = () => setUser(null)
     window.addEventListener("studio-auth-expired", expired)
@@ -37,13 +42,18 @@ export function useAuth() {
   return value
 }
 
+export function useIsAdmin() {
+  return Boolean(useContext(AuthContext)?.user?.is_admin)
+}
+
 export function ProtectedRoute({ permission, admin = false }: { permission?: Permission; admin?: boolean }) {
   const { user, loading, can } = useAuth()
   const location = useLocation()
+  const returnTo = { from: `${location.pathname}${location.search}${location.hash}` }
   const { t } = useTranslation()
   if (loading) return <div className="grid min-h-screen place-items-center text-muted-foreground">{t("common.loading")}</div>
-  if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />
-  if (user.must_change_password && location.pathname !== "/change-password") return <Navigate to="/change-password" replace />
+  if (!user) return <Navigate to="/login" replace state={returnTo} />
+  if (user.must_change_password && location.pathname !== "/change-password") return <Navigate to="/change-password" replace state={returnTo} />
   if ((admin && !user.is_admin) || (permission && !can(permission))) return <div className="mx-auto max-w-xl p-10 text-center text-xl font-semibold">{t("auth.accessDenied")}</div>
   return <Outlet />
 }

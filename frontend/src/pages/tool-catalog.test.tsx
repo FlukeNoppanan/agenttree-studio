@@ -51,3 +51,16 @@ describe("Tool Catalog setup", () => {
     expect(screen.getByRole("button", { name: "Coming Soon" })).toBeDisabled()
   })
 })
+
+
+it("adds a ready package directly without command/setup or manual preflight", async () => {
+  mocks.listTools.mockResolvedValue([]); mocks.listSecrets.mockResolvedValue([]); mocks.listTrees.mockResolvedValue([])
+  mocks.listToolCatalog.mockResolvedValue([{...packageItem, id:"filesystem-workspace", name:"Filesystem", one_click:true}])
+  mocks.createToolFromPackage.mockResolvedValue({tool:{...tool, name:"Filesystem", tool_type:"mcp", configuration:{catalog_package_id:"filesystem-workspace",package_version:packageItem.version}},message:"Connected"})
+  render(<MemoryRouter><ToolsPage /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole("button",{name:"+ Add"}))
+  expect(await screen.findByRole("button",{name:"Added"})).toBeDisabled()
+  expect(mocks.createToolFromPackage).toHaveBeenCalledWith("filesystem-workspace",{})
+  expect(mocks.testToolPackage).not.toHaveBeenCalled()
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+})

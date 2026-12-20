@@ -26,7 +26,13 @@ it('language changes naturally while product terms remain English',async()=>{awa
 it('persisted artifacts use the existing Run artifact transport',async()=>{state.run={tree_id:'tree',tree_version_id:'v1',status:'completed',final_output:'Done'};state.artifacts=[{artifact_id:'artifact-id',name:'analysis.json',type:'file',media_type:'application/json',created_at:'2026-10-01T00:00:00Z',sha256:'1234567890abcdef',is_final:true,body_available:true,size_bytes:12,producer_role:'specialist',operation:'create'}];const fetch=vi.spyOn(api,'fetchLiveArtifact').mockResolvedValue(new Blob(['{"ok":true}']));await mount('/trees/tree/playground?run=run-id');expect(screen.getByText('analysis.json')).toBeVisible();fireEvent.click(screen.getByRole('button',{name:'Preview'}));await waitFor(()=>expect(fetch).toHaveBeenCalledWith('run-id','artifact-id'));expect(await screen.findByText('{"ok":true}')).toBeVisible()})
 it('valid configuration still requires persisted Ready status',async()=>{vi.mocked(api.getTree).mockResolvedValue({...tree,status:'draft',version:{...tree.version,status:'draft'}} as never);await mount();fireEvent.change(screen.getByLabelText('Test input'),{target:{value:'test'}});expect(screen.getByRole('button',{name:'Run Tree'})).toBeDisabled();expect(screen.getAllByText('Valid configuration · Draft')[0]).toBeVisible();expect(screen.getByText(i18n.t("playground.markReadyHelp"))).toBeVisible()})
 
-it('partial outcome has one primary Partial status and no green completion guidance',async()=>{state.run={tree_id:'tree',tree_version_id:'v1',status:'completed',final_output:'Partial answer',final_status:'partial'};await mount('/trees/tree/playground?run=id');expect(screen.getByText('Partial')).toBeVisible();expect(within(screen.getByText('Partial').closest('footer')!).queryByText('Completed')).not.toBeInTheDocument();expect(screen.queryByText('Test finished. Inspect the trace or connect this Tree.')).not.toBeInTheDocument();expect(screen.getByText(i18n.t("integrationPolish.partialResult"))).toBeVisible()})
+it('presents the delivered answer with the completed lifecycle',async()=>{
+ state.run={tree_id:'tree',tree_version_id:'v1',status:'completed',final_output:'Selected answer',final_status:'completed'}
+ await mount('/trees/tree/playground?run=id')
+ expect(screen.getAllByText('Completed').length).toBeGreaterThan(0)
+ expect(screen.getByLabelText('Result')).toHaveTextContent('Selected answer')
+ expect(screen.queryByText('Partial')).not.toBeInTheDocument()
+})
 
 it('Input, shared Canvas and Activity are three sibling panes with existing content',async()=>{
  await mount()

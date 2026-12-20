@@ -48,6 +48,7 @@ export function openRunStream(runId: string, options: {
   })
   const loop = async () => {
     let attempts = 0
+    let terminalSeen = false
     options.onConnection("connecting")
     while (!stopped) {
       try {
@@ -92,13 +93,16 @@ export function openRunStream(runId: string, options: {
                   })
                 }
                 if (["run.completed", "run.failed", "run.cancelled"].includes(type)) {
-                  options.onConnection("ended")
-                  return
+                  terminalSeen = true
                 }
               } catch { /* Malformed frames do not become UI events. */ }
             }
             boundary = buffer.indexOf("\n\n")
           }
+        }
+        if (terminalSeen && !stopped) {
+          options.onConnection("ended")
+          return
         }
       } catch {
         if (stopped) break
