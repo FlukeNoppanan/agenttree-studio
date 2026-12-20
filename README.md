@@ -64,17 +64,23 @@ Tree ที่สร้างด้วย Wizard เปิดแก้ใน Bui
 
 ## การติดตั้งและใช้งาน
 
-ต้องมี Git, Docker และ Docker Compose รุ่นที่รองรับ `build.additional_contexts` วาง repository ทั้งสองไว้ข้างกัน เนื่องจาก backend Docker build ติดตั้ง Core จาก `../Agenttree`:
+การติดตั้งจาก release bundle ใช้ Docker และ Docker Compose พร้อม Core wheel ที่อยู่ใน `.release/core/` ตรวจ wheel ด้วย `(cd .release/core && sha256sum -c SHA256SUMS)` ก่อน build
+
+การสร้าง wheel จาก source ต้องมี Git, Python 3.12 และ Core checkout ที่ตรงกับ release snapshot วาง Core ที่ `../Agenttree` หรือส่ง path ให้ script ใช้ toolchain จาก `requirements-build.lock` เพื่อให้ได้ wheel พร้อม checksum เดิม
 
 ```bash
 git clone https://github.com/FlukeNoppanan/Agenttree.git
 git clone https://github.com/FlukeNoppanan/agenttree-studio.git Agenttree-Studio
-git -C Agenttree switch --detach thesis-baseline-v0.1
 cd Agenttree-Studio
+python3.12 -m venv .venv-build
+.venv-build/bin/python -m pip install -r requirements-build.lock
+AGENTTREE_BUILD_PYTHON=.venv-build/bin/python ./scripts/build_core_release.sh
 cp .env.example .env
 docker compose up -d --build
 docker compose ps
 ```
+
+สร้าง Studio release bundle จาก checkout ที่ตรวจแล้วด้วย `python3 scripts/package_studio_release.py .release/verification/agenttree-studio.tar.gz` คำสั่งนี้รวม Core wheel และ checksum ใช้ไฟล์ตาม allowlist และเก็บข้อมูลใน `.env`, `data/` และ local workspace ไว้ภายนอก bundle
 
 ใช้ `cp` สำหรับการติดตั้งใหม่เท่านั้น อย่าเขียนทับ `.env` เดิม ตั้งค่า password ใน `.env` ก่อนเปิดให้เครือข่ายอื่นเข้าใช้งาน Bootstrap Admin ใช้เฉพาะ database ใหม่และไม่เปลี่ยน password ของ User ที่มีอยู่แล้ว
 
@@ -83,6 +89,8 @@ docker compose ps
 - PostgreSQL อยู่ภายใน Compose network
 
 สำรอง PostgreSQL volume, `studio_key` volume และ `workspace` ร่วมกัน เพราะ encryption key และ Artifact bodies ต้องอยู่คู่กับ database อย่าใช้ `docker compose down -v` หากต้องการเก็บข้อมูลเดิม
+
+Compose สำหรับการติดตั้งใหม่ใช้ PostgreSQL 16 พร้อม pgvector ซึ่ง Migration `0025_native_retrieval` ต้องใช้ สำหรับ PostgreSQL จาก Compose รุ่น Alpine เดิม ให้เก็บ volume เดิมไว้และทดสอบ logical backup/restore ไปยัง volume ใหม่ก่อนเปลี่ยนระบบ รวม Runtime Journal และค่ากุญแจเดิมในแผนกู้คืนด้วย
 
 ดูรายละเอียดเพิ่มเติมใน [Getting Started](docs/getting-started.md) และ [Core runtime integration](docs/core-runtime-integration.md)
 
