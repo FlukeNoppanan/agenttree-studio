@@ -20,7 +20,7 @@ from backend.providers.generation import create_generation_provider
 from backend.models.secret import Secret
 from backend.providers.base import DiscoveredModel, ProviderAdapter, ProviderDiscoveryError
 from backend.providers.ollama import OllamaAdapter
-from backend.schemas.provider import ProviderCreate, ProviderType
+from backend.schemas.provider import ProviderCreate, ProviderType, ProviderUpdate
 from backend.schemas.secret import SecretCreate
 from backend.services.errors import (
     ProviderOperationError,
@@ -102,6 +102,30 @@ def test_ollama_can_exist_without_a_secret(database) -> None:
     assert created.base_url == "http://localhost:11434"
 
 
+def test_disable_provider_preserves_qualified_inventory_and_blocks_operations(database) -> None:
+    providers = ProviderService(database)
+    provider = providers.create(ProviderCreate(name="Local disabled", provider_type="ollama"))
+    model = ProviderModel(provider_connection_id=provider.id, model_id="catalog-model",
+                          qualification_status="qualified", is_available=True, generation_candidate=True)
+    connection = providers.get_model(provider.id)
+    connection.models.append(model)
+    connection.status = "connected"
+    database.commit()
+
+    discovery = ModelDiscoveryService(database)
+    assert providers.update(provider.id, ProviderUpdate(enabled=False)).status == "disabled"
+    assert providers.models(provider.id) == []
+    assert providers.models(provider.id, include_unusable=True)[0].id == model.id
+    assert providers.update(provider.id, ProviderUpdate(name="Renamed disabled")).status == "disabled"
+    with pytest.raises(ResourceConflictError, match="Provider is disabled"):
+        discovery.test_connection(provider.id)
+    with pytest.raises(ResourceConflictError, match="Provider is disabled"):
+        discovery.discover_models(provider.id)
+    assert discovery._succeed(connection).status == "disabled"
+    assert providers.update(provider.id, ProviderUpdate(enabled=True)).status == "not_configured"
+    assert providers.models(provider.id, include_unusable=True)[0].id == model.id
+
+
 def test_ollama_test_and_discovery_use_normalized_tags_catalog(database) -> None:
     requested: list[httpx.Request] = []
 
@@ -157,7 +181,7 @@ def test_ollama_test_and_discovery_use_normalized_tags_catalog(database) -> None
     assert len(bodies) == 14
     assert all(body["model"] in {"gemma4:e4b", "qwen3:1.7b"} for body in bodies)
     assert all(body["think"] is False and body["stream"] is False for body in bodies)
-    assert all(options["timeout"] == 120.0 and options["trust_env"] is False for options in client_options)
+    assert all(options["timeout"] == 300.0 and options["trust_env"] is False for options in client_options)
 
 
 def test_qwen3_thinking_only_response_does_not_fail_other_ollama_models(database) -> None:

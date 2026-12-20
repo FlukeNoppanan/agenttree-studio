@@ -56,7 +56,7 @@ def test_catalog_manifests_only_mark_real_generators_ready():
     assert by_id["web-api-request"].status is ToolPackageStatus.SETUP_REQUIRED
     assert by_id["generic-mcp-http"].status is ToolPackageStatus.SETUP_REQUIRED
     assert by_id["github-account-api"].status is ToolPackageStatus.SETUP_REQUIRED
-    assert by_id["filesystem-workspace"].status is ToolPackageStatus.CATALOG_ADDABLE
+    assert by_id["filesystem-workspace"].status is ToolPackageStatus.READY
     assert by_id["database-access"].status is ToolPackageStatus.COMING_SOON
     assert by_id["monitoring-observability"].status is ToolPackageStatus.COMING_SOON
     assert all("command" not in [field.key for field in item.config_fields] for item in packages)
@@ -126,7 +126,7 @@ def test_streamable_http_package_uses_existing_mcp_factory(database):
 
 def test_curated_mcp_guides_are_registration_not_software_installation(database):
     service=ToolCatalogService(database)
-    for key in ['filesystem-workspace','mcp-fetch','mcp-memory']:
+    for key in ['mcp-fetch']:
         package=service.get(key)
         assert package.status is ToolPackageStatus.CATALOG_ADDABLE
         assert package.tool_type=='mcp' and package.transport_type=='stdio'

@@ -51,12 +51,23 @@ def _exercise_lifespan(monkeypatch, *, railway: bool) -> list[str]:
         def bootstrap(self, username, password):
             calls.append("bootstrap")
 
+    monkeypatch.setattr("backend.services.qualification_jobs.recover", lambda db: calls.append("qualification"))
+    monkeypatch.setattr("backend.services.architect_jobs.recover", lambda db: calls.append("jobs"))
     monkeypatch.setattr(main, "SessionLocal", fake_session)
     monkeypatch.setattr(main, "AuthService", FakeAuthService)
+    monkeypatch.setattr(async_runs, "configure_run_workers", lambda db: calls.append("limits"))
     monkeypatch.setattr(async_runs, "reconcile_interrupted_runs",
-                        lambda database: calls.append("reconcile"))
+                        lambda database, *, factory=None: calls.append("reconcile"))
     monkeypatch.setattr(async_runs, "shutdown_async_run_coordinator", lambda: None)
-    monkeypatch.setattr(core_runtime, "shutdown_studio_runtime", lambda: None)
+    monkeypatch.setattr(core_runtime, "shutdown_studio_runtime", lambda **kwargs: None)
+
+    def start_lifecycle(factory):
+        assert factory is fake_session
+        calls.append("lifecycle_started")
+        return (SimpleNamespace(set=lambda: calls.append("lifecycle_stopped")),
+                SimpleNamespace(join=lambda **kwargs: calls.append("lifecycle_joined")))
+
+    monkeypatch.setattr("backend.services.team_lifecycle.start_worker", start_lifecycle)
 
     async def start() -> None:
         async with main.lifespan(main.app):
@@ -68,13 +79,13 @@ def _exercise_lifespan(monkeypatch, *, railway: bool) -> list[str]:
 
 def test_railway_startup_uses_entrypoint_migration_then_bootstrap(monkeypatch):
     assert _exercise_lifespan(monkeypatch, railway=True) == [
-        "session", "bootstrap", "reconcile", "ready",
+        "session", "bootstrap", "limits", "reconcile", "jobs", "qualification", "lifecycle_started", "ready", "lifecycle_stopped", "lifecycle_joined",
     ]
 
 
 def test_local_startup_migrates_before_bootstrap_and_reconcile(monkeypatch):
     assert _exercise_lifespan(monkeypatch, railway=False) == [
-        "migration", "session", "bootstrap", "reconcile", "ready",
+        "migration", "session", "bootstrap", "limits", "reconcile", "jobs", "qualification", "lifecycle_started", "ready", "lifecycle_stopped", "lifecycle_joined",
     ]
 
 

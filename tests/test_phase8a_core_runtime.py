@@ -222,3 +222,10 @@ def test_artifact_metadata_is_scoped_to_its_run_and_never_applied(database):
     assert database.scalar(select(func.count()).select_from(RunArtifact)) == 2
     stored = database.scalar(select(RunArtifact).where(RunArtifact.core_artifact_id == ref.artifact_id))
     assert artifact_read(stored).supersedes_artifact_id == first.artifact_id
+
+
+def test_studio_defaults_to_minimal_routing_and_preserves_explicit_all():
+    root = SimpleNamespace(settings_json={})
+    assert RuntimeBuilder._core_config(root).routing_policy == "minimal"
+    root.settings_json = {"routing_policy": "all"}
+    assert RuntimeBuilder._core_config(root).routing_policy == "all"

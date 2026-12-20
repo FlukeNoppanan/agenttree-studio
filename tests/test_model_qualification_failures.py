@@ -1,4 +1,6 @@
 """Temporary provider failures must not become permanent model capability claims."""
+from datetime import timedelta
+
 import pytest
 import httpx
 from test_structured_model_qualification import decision_reply
@@ -9,6 +11,7 @@ from agenttree.providers.exceptions import (
     ProviderRuntimeError, ProviderTimeoutError, ProviderUnavailableError,
 )
 from backend.providers.base import DiscoveredModel, ProviderAdapter
+from backend.models.common import utc_now
 from backend.models.provider import ProviderConnection
 from backend.schemas.provider import ProviderCreate
 from backend.services.model_discovery_service import ModelDiscoveryService, _qualification_failure
@@ -24,7 +27,7 @@ from backend.schemas.secret import SecretCreate
     (ProviderRuntimeError("secret"), "transient_error", "generation_failed"),
     (ProviderModelNotFoundError("secret"), "unavailable", "model_unavailable"),
     (ProviderInvalidRequestError("secret"), "unavailable", "incompatible_response"),
-    (MalformedProviderResponseError("secret"), "unavailable", "incompatible_response"),
+    (MalformedProviderResponseError("secret"), "transient_error", "malformed_generation"),
 ])
 def test_typed_failures_are_safe_and_correct(error, status, code):
     outer = RuntimeError("wrapper")
@@ -62,7 +65,7 @@ def test_direct_http_verification_errors_remain_transient(status, code):
         response.raise_for_status()
     assert _qualification_failure(caught.value)[:2] == ("transient_error", code)
 
-def test_rate_limit_pauses_bulk_qualification_and_later_success_restores_model(database):
+def test_rate_limit_pauses_bulk_qualification_and_later_success_restores_model(database, monkeypatch):
     secret = SecretService(database).create(SecretCreate(name="Qualification key", secret_type="api_key", value="test-credential"))
     provider = ProviderService(database).create(ProviderCreate(name="Test Provider", provider_type="openai", secret_id=secret.id))
     calls = []
@@ -82,6 +85,8 @@ def test_rate_limit_pauses_bulk_qualification_and_later_success_restores_model(d
     class Working:
         def generate(self, request):
             return ProviderResponse(content=decision_reply() if request.metadata.get("strategy") or "Return JSON" in request.prompt else "OK", provider="Test Provider")
+    after_retry = utc_now() + timedelta(seconds=16)
+    monkeypatch.setattr("backend.services.model_discovery_service.utc_now", lambda: after_retry)
     recovered = ModelDiscoveryService(database, generation_factory=lambda *_: Working()).verify_model(provider.id, "first")
     assert recovered.model.qualification_status == "qualified"
     assert recovered.model.qualification_error_code is None

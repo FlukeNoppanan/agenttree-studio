@@ -22,7 +22,10 @@ def test_thai_and_english_cover_same_primary_product_keys() -> None:
     english = json.loads((ROOT / "en" / "translation.json").read_text())
     thai = json.loads((ROOT / "th" / "translation.json").read_text())
 
-    assert flatten(english) == flatten(thai)
+    # Thai and English use different plural variants for some shared messages.
+    english_keys = {key.removesuffix("_other").removesuffix("_one") for key in flatten(english)}
+    thai_keys = {key.removesuffix("_other").removesuffix("_one") for key in flatten(thai)}
+    assert english_keys == thai_keys
     for namespace in (
         "nav", "dashboard", "trees", "agents", "tools", "runs",
         "providers", "secrets", "settings", "common", "status", "errors",

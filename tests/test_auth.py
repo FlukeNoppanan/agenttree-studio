@@ -689,3 +689,34 @@ def test_execution_page_http_contract_grants_and_date_validation(clients):
     for params in ({"page":0},{"page":1,"page_size":101},{"page":1,"after":"2026-10-04T00:00:00"},
                    {"page":1,"after":"2026-10-04T00:00:00Z","before":"2026-10-01T00:00:00Z"}):
         assert user.get("/api/runs",params=params).status_code==422
+
+
+def test_self_service_display_name_never_updates_identity_or_permissions(clients):
+    admin, external, _ = clients
+    assert external.patch("/api/auth/account", json={"display_name": "Other"}).status_code == 401
+    original = admin.get("/api/auth/me").json()
+    denied = admin.patch("/api/auth/account", json={"display_name": "Other", "is_admin": False})
+    assert denied.status_code == 422
+    updated = admin.patch("/api/auth/account", json={"display_name": "  Studio QA  "})
+    assert updated.status_code == 200
+    profile = updated.json()
+    assert profile["display_name"] == "Studio QA"
+    assert profile["username"] == original["username"] and profile["permissions"] == original["permissions"]
+    assert admin.get("/api/auth/account").json()["user"]["display_name"] == "Studio QA"
+
+
+def test_secret_replacement_uses_current_revision_and_returns_only_masked_metadata(clients):
+    admin, anonymous, _ = clients
+    created = admin.post("/api/secrets", json={"name": "Rotation fixture", "value": "original-test-value"})
+    assert created.status_code == 201
+    row = created.json()
+    path = f"/api/secrets/{row['id']}"
+    body = {"value": "replacement-test-value", "expected_updated_at": row["updated_at"]}
+    assert anonymous.patch(path, json=body).status_code == 401
+    updated = admin.patch(path, json=body)
+    assert updated.status_code == 200
+    assert updated.json()["masked_value"] == row["masked_value"]
+    assert updated.json()["updated_at"] != row["updated_at"]
+    assert "replacement-test-value" not in updated.text
+    assert "replacement-test-value" not in admin.get("/api/secrets").text
+    assert admin.patch(path, json=body).status_code == 409

@@ -52,6 +52,7 @@ class ScriptedProvider(BaseProvider):
             "triage": {"objective": "Inspect network logs", "required_capabilities": ["network"]},
             "decomposition": {"subtasks": [{"objective": "Inspect the logs", "required_capabilities": ["log-analysis"]}]},
             "manager_review": {"decision": "pass", "feedback": "accepted"},
+            "manager_synthesis": {"kind": "handoff", "content": "Reviewed log findings", "missing_requirements": []},
             "final_review": {"decision": "pass", "feedback": "complete"},
         }.get(strategy)
         content = json.dumps(payload) if payload is not None else "Network analysis complete"
@@ -176,7 +177,9 @@ def test_valid_test_run_executes_core_and_persists_output_state_and_real_trace(d
     assert any(item.agent_name == "Log Analyst" for item in result.trace)
     strategies = [request.metadata.get("strategy") for request in provider_instances[0].requests]
     assert strategies == ["root_planning", "triage", "decomposition", None,
-                          "manager_review", "final_review", "root_synthesis"]
+                          "manager_review", "manager_synthesis", "root_synthesis", "final_review"]
+    final_review = provider_instances[0].requests[-1]
+    assert final_review.context["manager_review_result"]["metadata"]["final_candidate"] == result.output["value"]
     assert database.scalar(select(func.count()).select_from(TraceEvent)) == len(result.trace)
 
 
@@ -328,16 +331,16 @@ def test_run_api_functions_create_list_detail_and_trace(database, monkeypatch) -
         lambda session: RunService(session, builder),
     )
 
-    created = api_test_run(
-        tree.id,
-        RunRequest(input={"objective": "Inspect network logs"}),
-        database,
-    )
-
     from starlette.requests import Request
     from backend.models.auth import User
-    monkeypatch.setattr("backend.api.runs.current_user", lambda *_: User(is_admin=True))
-    assert [item.id for item in api_list_runs(Request({"type": "http"}), None, None, database)] == [created.id]
+    owner = User(username="fixture-run-owner", username_key="fixture-run-owner", password_hash="unused", is_admin=True)
+    database.add(owner)
+    database.commit()
+    request = Request({"type": "http", "state": {"user_id": owner.id}})
+    created = api_test_run(tree.id, RunRequest(input={"objective": "Inspect network logs"}), request, database)
+    assert database.get(Run, created.id).submitted_by_user_id == owner.id
+
+    assert [item.id for item in api_list_runs(request, None, None, database)] == [created.id]
     assert [item.id for item in api_list_tree_runs(tree.id, None, database)] == [created.id]
     assert api_get_run(created.id, database).id == created.id
     assert api_get_run_trace(created.id, database)[0].event_type == "execution.queued"
@@ -485,3 +488,41 @@ def test_filtered_run_pages_count_only_authorized_trees(database):
     assert service.page(allowed_tree_ids={first.id},page=1,page_size=10,search="allowed-4").total == 1
     assert service.page(allowed_tree_ids={first.id},page=1,page_size=10,after=now-timedelta(days=2),before=now).total == 3
     assert service.page(allowed_tree_ids={first.id},page=4,page_size=2).items == []
+
+
+def test_sqlite_run_lock_reserves_writer_before_reading_status(database):
+    from sqlalchemy import text, update
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    tree, _, _ = runtime_tree(database)
+    service = RunService(database)
+    run = service.prepare(tree.id, InvocationRequest(input={"objective": "Inspect network logs"}))
+    identity = run.id
+    service._lock_run(run)
+    with Session(database.get_bind()) as competing:
+        competing.execute(text("PRAGMA busy_timeout=0"))
+        try:
+            with pytest.raises(OperationalError, match="database is locked"):
+                competing.execute(update(Run).where(Run.id == identity).values(status="cancelled"))
+        finally:
+            competing.rollback()
+            competing.execute(text("PRAGMA busy_timeout=30000"))
+            competing.commit()
+    database.rollback()
+    assert service.get(identity).status == "pending"
+
+
+def test_cancellation_does_not_claim_already_finished_core_run(database):
+    from types import SimpleNamespace
+    from agenttree.core.execution_store import ExecutionState
+
+    tree, _, _ = runtime_tree(database)
+    runtime = SimpleNamespace(cancel=lambda _identity: SimpleNamespace(state=ExecutionState.COMPLETED))
+    service = RunService(database, core_runtime=runtime)
+    run = service.prepare(tree.id, InvocationRequest(input={"objective": "Inspect network logs"}))
+    run.status = "running"
+    database.commit()
+
+    state = service.cancel_run(run.id)
+    assert state.status == "running" and run.cancellation_requested_at is None

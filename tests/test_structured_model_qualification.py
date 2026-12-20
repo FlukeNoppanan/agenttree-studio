@@ -76,7 +76,7 @@ def test_qualification_still_rejects_incomplete_probe_contract():
 
 def test_provider_compatibility_is_not_model_name_specific():
     from backend.providers.generation import provider_supports_tool_calling
-    assert provider_supports_tool_calling("ollama") is False
+    assert provider_supports_tool_calling("ollama") is True
     assert provider_supports_tool_calling("openai_compatible") is True
     assert provider_supports_tool_calling("future_unknown_adapter") is False
 

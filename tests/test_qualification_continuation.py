@@ -1,8 +1,10 @@
 """Incremental qualification is scope-aware and resumable on actual persistence."""
 import json
 from datetime import timedelta
+from time import monotonic
 import pytest
 from agenttree.providers import ProviderResponse
+from agenttree.providers.traffic import ProviderRequestGovernor
 from agenttree.providers.exceptions import ProviderModelNotFoundError, ProviderInvalidRequestError, ProviderAuthenticationError, ProviderRateLimitError, ProviderUnavailableError, ProviderTimeoutError
 from backend.models.provider import ProviderConnection, ProviderModel
 from backend.models.common import utc_now
@@ -102,6 +104,52 @@ def test_interrupted_recheck_preserves_previous_proof_and_time(database):
     assert r.model.metadata[ATTEMPT_KEY]['status']=='pending' and r.provider.pending_rechecks_count==1
     s.discover_catalog(p.id)
     assert ProviderService(database).models(p.id)[0].metadata['agenttree_qualification']==proof
+
+
+def test_provider_cooldown_blocks_other_model_and_resumes_new_checkpoint(database, monkeypatch):
+    paused = True
+    stages = []
+    now = monotonic()
+    monkeypatch.setattr("agenttree.providers.traffic.shared_governor", ProviderRequestGovernor(clock=lambda: now))
+
+    def interrupt(model, _count, request):
+        strategy = request.metadata.get("strategy")
+        stages.append((model, strategy))
+        if paused and model == "a" and strategy == "decomposition":
+            return ProviderRateLimitError("private test detail", retry_after=120, failure_scope="provider")
+
+    provider, service, calls, waits = setup(database, interrupt)
+    service.discover_catalog(provider.id)
+    model = next(row for row in provider.models if row.model_id == "a")
+    # Its previous certified role evidence remains usable even when the refresh pauses.
+    proof = qualify_decisions(ProbeProvider())
+    model.qualification_status = "qualified"
+    model.qualification_checked_at = utc_now()
+    model.metadata_json = json.dumps({"agenttree_qualification": proof})
+    database.commit()
+
+    result = service.verify_model(provider.id, "a")
+    pending = result.model.metadata[ATTEMPT_KEY]
+    assert result.model.qualification_status == "qualified"
+    assert result.model.metadata["agenttree_qualification"] == proof
+    assert pending["checkpoint"]["checks"]["triage"]["status"] == "passed"
+    assert pending["checkpoint"]["checks"]["decomposition"]["status"] == "interrupted"
+    assert result.provider.qualification_retry_at is not None
+    before = len(calls)
+    assert service.verify_model(provider.id, "b").model.qualification_status == "unknown"
+    assert len(calls) == before and not waits
+
+    metadata = json.loads(model.metadata_json)
+    metadata[ATTEMPT_KEY]["retry_at"] = (utc_now() - timedelta(seconds=1)).isoformat()
+    now += 121
+    model.metadata_json = json.dumps(metadata)
+    database.commit()
+    paused = False
+    stages.clear()
+    finished = service.verify_model(provider.id, "a", force=False)
+    assert stages == [("a", "decomposition"), ("a", "manager_review"), ("a", "final_review")]
+    assert finished.model.qualification_status == "qualified" and ATTEMPT_KEY not in finished.model.metadata
+    assert finished.provider.qualification_retry_at is None
 
 
 def test_stale_models_are_rechecked_and_summary_uses_current_results(database):

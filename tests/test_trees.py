@@ -127,6 +127,25 @@ def test_multiple_managers_are_allowed(database) -> None:
     assert TreeService(database).get(tree.id).managers_count == 2
 
 
+def test_visual_edit_saves_ready_team_as_draft_and_retains_approved_version(database) -> None:
+    provider = connected_provider(database)
+    service = TreeService(database)
+    original = service.create(valid_payload(provider))
+    assert service.validate(original.id, mark_ready=True).valid
+    original = service.get(original.id)
+    payload = valid_payload(provider)
+    payload.expected_version_id = original.current_version_id
+    payload.expected_updated_at = original.updated_at
+    payload.agents[2].description = "Review the new briefing"
+    updated = service.replace_ready_configuration(original.id, payload, as_draft=True)
+    assert updated.status == updated.version.status == "draft"
+    assert updated.version.version_number == original.version.version_number + 1
+    assert updated.version.agents[2].description == "Review the new briefing"
+    assert database.get(TreeVersion, original.current_version_id).status == "ready"
+    assert service.validate(updated.id, mark_ready=True).valid
+    assert service.get(updated.id).status == "ready"
+
+
 def test_ready_tree_configuration_edit_is_versioned_and_atomic(database) -> None:
     first = connected_provider(database)
     from backend.schemas.secret import SecretCreate
@@ -471,6 +490,8 @@ def test_builder_preview_reports_tool_loop_and_mcp_readiness(database):
 def test_ready_model_with_unsupported_provider_tool_binding_is_tree_not_ready(database):
     service = TreeService(database)
     provider = connected_provider(database)
+    provider.provider_type = "unsupported_provider"
+    database.commit()
     payload = valid_payload(provider)
     tool = ToolConnection(name="Bound HTTP Tool", tool_type="http_api", status="connected", enabled=True,
                           config_json={"base_url": "https://example.test"})
