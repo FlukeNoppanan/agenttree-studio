@@ -14,7 +14,8 @@ depends_on = None
 
 def upgrade() -> None:
     bind = op.get_bind()
-    excluded = {"result_destinations", "result_deliveries"}
+    excluded = {"result_destinations", "result_deliveries", "learning_knowledge", "learning_knowledge_sources",
+                "learning_patterns", "learning_knowledge_audits"}
     for table in Base.metadata.sorted_tables:
         if table.name not in excluded:
             table.create(bind, checkfirst=True)
