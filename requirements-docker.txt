@@ -1,4 +1,5 @@
 -r requirements-base.txt
+-c requirements-release-constraints.txt
 
-# Immutable AgentTree Core 0.2.2 release required by Studio runtime.
-agenttree[providers,mcp] @ git+https://github.com/FlukeNoppanan/Agenttree.git@1f9649e4f9c10bc38defdf1e3fef70bebf95df99
+# Stage the checksummed release candidate before building either Dockerfile.
+agenttree[providers,mcp] @ file:///app/.release/core/agenttree-0.2.3rc3-py3-none-any.whl

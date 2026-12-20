@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-const artifacts = "/home/fluke/Agenttree-Studio/docs/verification-v3"
+import { fileURLToPath } from "node:url"
+
+const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const artifacts = path.join(studioRoot, "docs", "verification-v3")
 mkdirSync(artifacts, { recursive: true })
 const profile = mkdtempSync(path.join(os.tmpdir(), "studio-chrome-"))
 const chrome = spawn("google-chrome", ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run", "--remote-allow-origins=*", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" })
@@ -13,7 +16,7 @@ const password = "temporary-visual-smoke-password-2026"
 let created = false
 
 function backend(source, ...args) {
-  const result = spawnSync("docker", ["compose", "exec", "-T", "backend", "python", "-c", source, ...args], { cwd: "/home/fluke/Agenttree-Studio", encoding: "utf8" })
+  const result = spawnSync("docker", ["compose", "exec", "-T", "backend", "python", "-c", source, ...args], { cwd: studioRoot, encoding: "utf8" })
   if (result.status !== 0) throw new Error(result.stderr || result.stdout)
   return result.stdout.trim()
 }

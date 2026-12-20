@@ -1,6 +1,7 @@
 .git
 .agents
 .codex
+.aws
 .env
 .env.*
 !.env.example
@@ -16,9 +17,15 @@
 *.db
 *.sqlite
 *.sqlite3
+*.key
+*.pem
+*.p12
+*.pfx
 tests
 workspace
 frontend/src/**/*.test.ts
 frontend/src/**/*.test.tsx
 frontend/vitest.config.ts
 *.log
+
+data/

@@ -1,6 +1,6 @@
-FROM node:24-bookworm-slim AS node-runtime
+FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node-runtime
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,13 +17,9 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 WORKDIR /app
-COPY requirements-base.txt requirements-docker.txt ./
-RUN pip install -r requirements-docker.txt
-# Install the separate sibling framework package for local runtime certification.
-# No Core implementation is copied into Studio source or vendored into its repo.
-COPY --from=agenttree_core /pyproject.toml /README.md /tmp/agenttree-core/
-COPY --from=agenttree_core /src /tmp/agenttree-core/src
-RUN pip install --no-deps /tmp/agenttree-core && rm -rf /tmp/agenttree-core
+COPY requirements-base.txt requirements-docker.txt requirements-release-constraints.txt ./
+COPY .release/core/ .release/core/
+RUN (cd .release/core && sha256sum -c SHA256SUMS) && pip install -r requirements-docker.txt
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY backend ./backend
