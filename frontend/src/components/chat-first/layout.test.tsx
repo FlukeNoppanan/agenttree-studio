@@ -85,7 +85,7 @@ it("defaults / to Chat-First experience and preserves ?layout=legacy fallback", 
   expect(screen.queryByTestId("legacy-home")).not.toBeInTheDocument()
 })
 
-it("renders clean sidebar with New Chat, inline chat history, core nav, and collapsed More / Admin", async () => {
+it("renders minimal sidebar with 3 core links and opens Settings Hub modal via the gear button", async () => {
   const { container } = render(
     <MemoryRouter initialEntries={["/"]}>
       <Routes>
@@ -102,24 +102,47 @@ it("renders clean sidebar with New Chat, inline chat history, core nav, and coll
   expect(await within(sidebar).findByRole("button", { name: "Retail sales analysis" })).toBeInTheDocument()
   expect(within(sidebar).getByRole("button", { name: "Quarterly roadmap" })).toBeInTheDocument()
 
-  // Core navigation items
-  expect(within(sidebar).getByRole("link", { name: "Teams" })).toHaveAttribute("href", "/trees")
+  // Only 3 essential core navigation items
+  expect(within(sidebar).getByRole("link", { name: "Multi-Agent Teams" })).toHaveAttribute("href", "/trees")
   expect(within(sidebar).getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/executions")
-  expect(within(sidebar).getByRole("link", { name: "Providers & Tools" })).toHaveAttribute("href", "/providers")
-  expect(within(sidebar).getByRole("link", { name: "Tools" })).toHaveAttribute("href", "/tools")
-  expect(within(sidebar).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/preferences")
+  expect(within(sidebar).getByRole("link", { name: "Providers" })).toHaveAttribute("href", "/providers")
 
-  // Secondary/admin links live inside a collapsed <details>
-  const moreSummary = within(sidebar).getByText("More / Admin")
-  const details = moreSummary.closest("details")!
-  expect(details).not.toHaveAttribute("open")
-  expect(within(details).getByRole("link", { name: "Classic workspace" })).toHaveAttribute("href", "/workspace?layout=legacy")
+  // Clutter removed from sidebar
+  expect(within(sidebar).queryByText("More / Admin")).not.toBeInTheDocument()
+  expect(sidebar.querySelector("details")).not.toBeInTheDocument()
+  expect(within(sidebar).queryByRole("link", { name: "Tools" })).not.toBeInTheDocument()
+  expect(within(sidebar).queryByRole("link", { name: "Settings" })).not.toBeInTheDocument()
 
-  // Sidebar collapse button toggles data-compact
+  // Single Gear button opens Settings Hub Dialog
+  const gearButton = within(sidebar).getByRole("button", { name: "Settings" })
+  fireEvent.click(gearButton)
+
+  const dialog = await screen.findByRole("dialog", { name: "Settings" })
+  expect(within(dialog).getByRole("heading", { name: "General & Account" })).toBeInTheDocument()
+  expect(within(dialog).getByRole("heading", { name: "Tools & Workspace" })).toBeInTheDocument()
+  expect(within(dialog).getByRole("heading", { name: "System & Admin" })).toBeInTheDocument()
+  expect(within(dialog).getByRole("link", { name: "Preferences" })).toHaveAttribute("href", "/preferences")
+  expect(within(dialog).getByRole("link", { name: "Account & API Keys" })).toHaveAttribute("href", "/account")
+  expect(within(dialog).getByRole("link", { name: "Tools & MCP" })).toHaveAttribute("href", "/tools")
+  expect(within(dialog).getByRole("link", { name: "Secrets" })).toHaveAttribute("href", "/secrets")
+  expect(within(dialog).getByRole("link", { name: "Learning & Memory" })).toHaveAttribute("href", "/learning")
+  expect(within(dialog).getByRole("link", { name: "System Health" })).toHaveAttribute("href", "/system-health")
+  expect(within(dialog).getByRole("link", { name: "Users" })).toHaveAttribute("href", "/users")
+  expect(within(dialog).getByRole("link", { name: "Security Events" })).toHaveAttribute("href", "/security-events")
+  expect(within(dialog).getByRole("link", { name: "Runtime Settings" })).toHaveAttribute("href", "/settings")
+  expect(within(dialog).getByRole("link", { name: "Classic workspace" })).toHaveAttribute("href", "/workspace?layout=legacy")
+
+  // Close modal via close button
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }))
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument())
+
+  // Sidebar collapse button toggles data-compact and exposes gear icon in top bar
   const shell = container.querySelector(".cf-shell")!
   expect(shell).toHaveAttribute("data-compact", "false")
   fireEvent.click(screen.getByRole("button", { name: "Product navigation" }))
   expect(shell).toHaveAttribute("data-compact", "true")
+  const header = screen.getByRole("banner")
+  expect(within(header).getByRole("button", { name: "Settings" })).toBeInTheDocument()
 })
 
 it("places Model Selector in the Top Bar, switches models, and saves default without composer clutter", async () => {

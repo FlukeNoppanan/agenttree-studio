@@ -1,17 +1,13 @@
 import {
   Activity,
-  ArrowLeft,
   Bot,
-  ChevronDown,
   Ellipsis,
   Network,
   PanelLeft,
   Plus,
   Search,
-  Settings2,
-  ShieldCheck,
+  Settings,
   UserRound,
-  Wrench,
   X,
 } from "lucide-react"
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
@@ -24,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { api, type ChatHistory } from "@/lib/api"
 import { ChatFirstBridge, type TopBarModelControl } from "./context"
 import { TopBarModelSelector } from "./model-selector"
+import { SettingsHubDialog } from "./settings-hub-dialog"
 import "./tokens.css"
 
 function historyGroup(value: string, today = new Date()) {
@@ -39,10 +36,11 @@ function historyGroup(value: string, today = new Date()) {
 
 export function ChatFirstLayout() {
   const { t } = useTranslation()
-  const { user, can } = useAuth()
+  const { can } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
   const [compact, setCompact] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [modelControl, setModelControl] = useState<TopBarModelControl | null>(null)
   const [topBarAction, setTopBarAction] = useState<ReactNode | null>(null)
   const [historyVersion, setHistoryVersion] = useState(0)
@@ -184,7 +182,11 @@ export function ChatFirstLayout() {
   )
 
   const showProviders = can("manage_providers_models")
-  const showTools = can("manage_tools_mcp")
+
+  function openSettings() {
+    if (drawer.current?.open) drawer.current.close()
+    setSettingsOpen(true)
+  }
 
   function renderSidebarContent(isDrawer: boolean) {
     return (
@@ -318,7 +320,7 @@ export function ChatFirstLayout() {
           {can("manage_trees_agents") && (
             <NavLink className="cf-nav-item" to="/trees">
               <Bot size={16} aria-hidden="true" />
-              <span>{t("chatFirst.teams")}</span>
+              <span>{t("chatFirst.multiAgentTeams")}</span>
             </NavLink>
           )}
           {can("view_executions") && (
@@ -327,51 +329,25 @@ export function ChatFirstLayout() {
               <span>{t("nav.runs")}</span>
             </NavLink>
           )}
-          {showProviders && showTools ? (
-            <div className="cf-nav-split">
-              <NavLink className="cf-nav-item" to="/providers">
-                <Network size={16} aria-hidden="true" />
-                <span>{t("chatFirst.providersAndTools")}</span>
-              </NavLink>
-              <NavLink className="cf-nav-subchip" to="/tools" aria-label={t("nav.tools")} title={t("nav.tools")}>
-                <Wrench size={13} aria-hidden="true" />
-                <span>{t("nav.tools")}</span>
-              </NavLink>
-            </div>
-          ) : showProviders ? (
+          {showProviders && (
             <NavLink className="cf-nav-item" to="/providers">
               <Network size={16} aria-hidden="true" />
-              <span>{t("chatFirst.providersAndTools")}</span>
+              <span>{t("nav.providers")}</span>
             </NavLink>
-          ) : showTools ? (
-            <NavLink className="cf-nav-item" to="/tools">
-              <Wrench size={16} aria-hidden="true" />
-              <span>{t("nav.tools")}</span>
-            </NavLink>
-          ) : null}
-          <NavLink className="cf-nav-item" to="/preferences">
-            <Settings2 size={16} aria-hidden="true" />
-            <span>{t("nav.settings")}</span>
-          </NavLink>
-
-          <details className="cf-nav-advanced">
-            <summary className="cf-nav-item">
-              <ShieldCheck size={16} aria-hidden="true" />
-              <span>{t("chatFirst.moreAdmin")}</span>
-              <ChevronDown size={14} aria-hidden="true" />
-            </summary>
-            {can("manage_trees_agents") && <NavLink className="cf-nav-item" to="/learning">{t("nav.learning")}</NavLink>}
-            {can("manage_trees_agents") && <NavLink className="cf-nav-item" to="/templates">{t("nav.templates")}</NavLink>}
-            <NavLink className="cf-nav-item" to="/apps">{t("nav.apps")}</NavLink>
-            {can("manage_secrets") && <NavLink className="cf-nav-item" to="/secrets">{t("nav.secrets")}</NavLink>}
-            {user?.is_admin && <NavLink className="cf-nav-item" to="/system-health">{t("nav.systemHealth")}</NavLink>}
-            {user?.is_admin && <NavLink className="cf-nav-item" to="/users">{t("chatFirst.users")}</NavLink>}
-            {user?.is_admin && <NavLink className="cf-nav-item" to="/security-events">{t("audit.title")}</NavLink>}
-            <Link className="cf-nav-item" to="/workspace?layout=legacy">
-              <ArrowLeft size={15} aria-hidden="true" />
-              <span>{t("chatFirst.legacy")}</span>
-            </Link>
-          </details>
+          )}
+          <div className="cf-rail-gear-row">
+            <button
+              type="button"
+              className="cf-gear-btn"
+              aria-label={t("nav.settings")}
+              title={t("nav.settings")}
+              aria-haspopup="dialog"
+              aria-expanded={settingsOpen}
+              onClick={openSettings}
+            >
+              <Settings size={17} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </>
     )
@@ -414,6 +390,19 @@ export function ChatFirstLayout() {
 
             <div className="cf-bar-end">
               {chat && topBarAction}
+              {compact && (
+                <button
+                  type="button"
+                  className="cf-icon"
+                  aria-label={t("nav.settings")}
+                  title={t("nav.settings")}
+                  aria-haspopup="dialog"
+                  aria-expanded={settingsOpen}
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  <Settings size={18} aria-hidden="true" />
+                </button>
+              )}
               <div className="cf-language"><LanguageSelect compact /></div>
               <NavLink
                 className="cf-icon"
@@ -454,6 +443,8 @@ export function ChatFirstLayout() {
           </div>
           <nav>{renderSidebarContent(true)}</nav>
         </dialog>
+
+        <SettingsHubDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
 
         {historyAction && (
           <ChatHistoryDialog
