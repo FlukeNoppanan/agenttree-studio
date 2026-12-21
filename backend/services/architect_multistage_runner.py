@@ -2220,7 +2220,13 @@ def run_multistage_generation(
             recommendation.evidence.akaa = audit
             save_audit(db, user.id, audit["audit_id"], audit)
         if recommendation and request.learning and request.learning.retain:
-            retained = retain_proposal(db, user, proposal, design, recommendation, vector)
+            from backend.learning.store import policy as learning_policy, validation_has_hard_blockers
+            effective_learning = learning_policy(db)
+            retained = (
+                retain_proposal(db, user, proposal, design, recommendation, vector)
+                if (not validation_has_hard_blockers(tree_validation)) and effective_learning.memory_enabled and effective_learning.knowledge_retention
+                else False
+            )
             if retained:
                 recommendation.evidence.retained = True
             recommendation.evidence.retention_outcome = "saved" if retained else "not_saved"
