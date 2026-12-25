@@ -625,7 +625,7 @@ export interface ConversationState {
   state:string; model_id?:string|null; bound_version_id?:string|null; active_turn?:AssistantTurn|null; requirements?:ConversationRequirements|null;
   questions?:ClarificationQuestion[]; rounds_remaining?:number; local_only?:boolean;
 }
-export interface ChatMessage { id:string; role:"user"|"assistant"; text:string; status:string; run_id:string|null; mode?:ExecutionMode; share?:boolean; in_reply_to?:string; model_id?:string|null; input_coverage?:Array<ChatUpload & {coverage:string; provided_characters:number}>; attachments?:ChatAttachment[];uploads?:ChatUpload[];failure_code?:string|null;partial_delivery?:PartialDelivery }
+export interface ChatMessage { id:string; role:"user"|"assistant"; text:string; status:string; run_id:string|null; mode?:ExecutionMode; share?:boolean; in_reply_to?:string; model_id?:string|null; input_coverage?:Array<ChatUpload & {coverage:string; provided_characters:number}>; attachments?:ChatAttachment[];uploads?:ChatUpload[];failure_code?:string|null;retry_after_seconds?:number|null;review_status?:string|null;delivery_warning?:{message?:string;review_feedback?:string;reason?:string}|null;partial_delivery?:PartialDelivery }
 export interface TeamLifecycle {
   id:string; requirement_version:number; state:string; phase:string; architect_job_id:string|null; architect_stage:string|null;
   team_id:string|null; team_version_id:string|null; run_id:string|null; knowledge_status:string|null; gate_reason:string|null;
@@ -641,8 +641,8 @@ export interface TeamLifecycleScope {
   allow_external_models:boolean; allow_external_files:boolean; execution_mode:ExecutionMode;
   approved_tool_ids:string[];
 }
-export interface ChatSession { id:string; tree_id:string|null; conversation?:ConversationState; conversation_version?:number; lifecycle?:TeamLifecycle|null; title:string; messages:ChatMessage[]; pending_uploads?:ChatUpload[]; active_run_id:string|null; created_at:string; updated_at:string }
-export interface ChatHistoryItem { id:string; tree_id:string|null; title:string; updated_at:string; available:boolean; has_active_run?:boolean }
+export interface ChatSession { id:string; tree_id:string|null; available?:boolean; read_only?:boolean; conversation?:ConversationState; conversation_version?:number; lifecycle?:TeamLifecycle|null; title:string; messages:ChatMessage[]; pending_uploads?:ChatUpload[]; active_run_id:string|null; created_at:string; updated_at:string }
+export interface ChatHistoryItem { id:string; tree_id:string|null; title:string; updated_at:string; available:boolean; read_only?:boolean; has_active_run?:boolean }
 export interface ChatHistory { items:ChatHistoryItem[]; next_offset:number|null }
 export interface ToolPackage {
   id: string; name: string; description: string; category: string; version: string; icon: string

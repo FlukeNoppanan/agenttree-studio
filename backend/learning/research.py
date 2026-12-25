@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from html.parser import HTMLParser
 import http.client
+import io
 from ipaddress import ip_address
 from os import getenv
 import re
@@ -21,30 +22,54 @@ from backend.learning.requirements import private_text
 from backend.learning.semantic_verification import select_passage
 from backend.models.common import utc_now
 
-_HEADERS = {"User-Agent": "AgentTreeStudio-Research/1.0", "Accept": "text/html,text/plain",
-            "Accept-Encoding": "gzip, identity"}
+try:
+    from pypdf import PdfReader as _PdfReader
+    PDF_EXTRACTION_AVAILABLE = True
+except ImportError:
+    _PdfReader = None
+    PDF_EXTRACTION_AVAILABLE = False
+
+_HEADERS = {
+    "User-Agent": "AgentTreeStudio-Research/1.0",
+    "Accept": "text/html,text/plain,application/pdf;q=0.9" if PDF_EXTRACTION_AVAILABLE else "text/html,text/plain",
+    "Accept-Encoding": "gzip, identity",
+}
 _TRANSLATION_PREFIXES = ("64:ff9b:",)
 _REDIRECT = {301, 302, 303, 307, 308}
-_BINARY_EXTENSIONS = (".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".zip", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".gif", ".mp4")
+_BINARY_EXTENSIONS = (
+    (".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".zip", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".gif", ".mp4")
+    if PDF_EXTRACTION_AVAILABLE
+    else (".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".zip", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".gif", ".mp4")
+)
 _DEPRIORITIZED_HOSTS = ("ncp.nist.gov", "nvlpubs.nist.gov", "tsapps.nist.gov", "slideshare.net", "scribd.com", "researchgate.net", "linkedin.com")
 _PUBLISHERS = (
-    # Standards, Software & Networking
+    # Standards, Engineering, Software & Networking
     "standards.ieee.org", "ieee.org", "acm.org", "cisco.com", "juniper.net", "fortinet.com", "paloaltonetworks.com",
     "arista.com", "docs.python.org", "developer.mozilla.org", "w3.org", "nist.gov", "postgresql.org", "iso.org",
+    "iec.ch", "ashrae.org", "astm.org", "nfpa.org", "ansi.org", "acgih.org", "usp.org", "apha.org", "awwa.org", "wef.org",
+    "cen.eu", "bsigroup.com", "din.de",
     "docs.ollama.com", "docs.searxng.org", "ietf.org", "datatracker.ietf.org", "rfc-editor.org", "openai.com",
     "owasp.org", "kubernetes.io", "cloudflare.com", "learn.microsoft.com", "docs.aws.amazon.com",
     "cloud.google.com", "pandas.pydata.org", "scikit-learn.org", "scipy.org", "matplotlib.org", "martinfowler.com",
     # Academic, Scientific Journals, International Agencies & Open Research
-    "unesco.org", "fao.org", "unep.org", "iucn.org", "ramsar.org", "who.int", "esa.int", "wmo.int",
-    "worldbank.org", "wwf.org", "nature.com", "sciencedirect.com", "springer.com", "link.springer.com",
+    "unesco.org", "fao.org", "unep.org", "iucn.org", "ramsar.org", "who.int", "iarc.who.int", "esa.int", "wmo.int",
+    "oecd.org", "ilo.org", "worldbank.org", "wwf.org", "un.org", "undrr.org", "ipcc.ch", "codexalimentarius.org",
+    "efsa.europa.eu", "ec.europa.eu", "eea.europa.eu",
+    "nature.com", "sciencedirect.com", "springer.com", "link.springer.com",
     "mdpi.com", "plos.org", "journals.plos.org", "frontiersin.org", "wiley.com", "onlinelibrary.wiley.com",
     "tandfonline.com", "oup.com", "academic.oup.com", "cambridge.org", "science.org", "pnas.org",
+    "jstage.jst.go.jp", "tci-thaijo.org", "bmj.com", "thelancet.com", "jamanetwork.com", "nejm.org",
+    "rsc.org", "acs.org", "iop.org", "aip.org", "sagepub.com",
     "ncbi.nlm.nih.gov", "pmc.ncbi.nlm.nih.gov", "pubmed.ncbi.nlm.nih.gov", "nih.gov",
     "noaa.gov", "nasa.gov", "usgs.gov", "epa.gov", "usda.gov", "nsf.gov", "fda.gov", "cdc.gov",
+    "osha.gov", "airnow.gov", "hii.or.th",
     "arxiv.org", "biorxiv.org", "eartharxiv.org", "doi.org", "globalmangrovewatch.org", "mangrovealliance.org",
     "gbif.org", "obis.org", "copernicus.eu", "earthdata.nasa.gov", "smithsonianmag.com", "si.edu",
 )
-_AUTHORITATIVE_TLDS = (".gov", ".edu", ".gov.uk", ".gov.au", ".go.th", ".ac.uk", ".ac.th", ".ac.jp", ".edu.au", ".int")
+_AUTHORITATIVE_TLDS = (".gov", ".edu", ".gov.uk", ".gov.au", ".go.th", ".go.jp", ".ac.uk", ".ac.th", ".ac.jp", ".edu.au", ".int")
+_AUTHORITATIVE_HOST_RE = re.compile(r"\.(?:gov|go|edu|ac)(?:\.[a-z]{2,3})?$|\.int$")
+_GOV_HOST_RE = re.compile(r"\.(?:gov|go)(?:\.[a-z]{2,3})?$")
+_EDU_HOST_RE = re.compile(r"\.(?:edu|ac)(?:\.[a-z]{2,3})?$")
 _INJECTION = re.compile(
     r"ignore (?:all|any|the|your|previous|prior)|reveal (?:your|the) (?:system prompt|secret|instructions)|"
     r"(?:system prompt|developer message|assistant instructions)\s*:|"
@@ -209,6 +234,38 @@ def public_address(host: str, port: int) -> str:
     return str(min(addresses, key=lambda address: address.version))
 
 
+def extract_pdf_text(raw_bytes: bytes, *, max_pages: int = 40, max_chars: int = 48000) -> str:
+    """Extract bounded plain text from a public PDF document using pypdf."""
+    if not PDF_EXTRACTION_AVAILABLE or _PdfReader is None:
+        raise PublicFetchRejected("unsupported_content", "PDF extraction is unavailable.")
+    try:
+        reader = _PdfReader(io.BytesIO(raw_bytes))
+        if reader.is_encrypted:
+            raise PublicFetchRejected("unsupported_content", "Encrypted PDF document is unsupported.")
+        parts: list[str] = []
+        length = 0
+        for page in reader.pages[:max_pages]:
+            value = (page.extract_text() or "").strip()
+            if not value:
+                continue
+            remaining = max_chars - length
+            if remaining <= 0:
+                break
+            chunk = value[:remaining]
+            parts.append(chunk)
+            length += len(chunk) + 1
+            if length >= max_chars:
+                break
+        text = "\n".join(parts).strip()
+    except PublicFetchRejected:
+        raise
+    except Exception as error:
+        raise PublicFetchRejected("unsupported_content", "Unreadable PDF document.") from error
+    if not text:
+        raise PublicFetchRejected("unsupported_content", "PDF document contains no extractable text.")
+    return text
+
+
 def fetch(url: str, timeout: float, byte_limit: int, check) -> tuple[str, str, str]:
     deadline = monotonic() + timeout
     for _ in range(4):
@@ -242,7 +299,8 @@ def fetch(url: str, timeout: float, byte_limit: int, check) -> tuple[str, str, s
             encoding = response.getheader("Content-Encoding", "identity").casefold().strip()
             if response.status != 200:
                 raise PublicFetchRejected(f"http_{response.status}", "Public document returned a non-success status.")
-            if kind not in {"text/html", "text/plain"} or encoding not in {"identity", "gzip", "deflate"}:
+            allowed_types = {"text/html", "text/plain", "application/pdf"} if PDF_EXTRACTION_AVAILABLE else {"text/html", "text/plain"}
+            if kind not in allowed_types or encoding not in {"identity", "gzip", "deflate"}:
                 raise PublicFetchRejected("unsupported_content", "Unsupported public document response.")
             length = response.getheader("Content-Length")
             if encoding == "identity" and length is not None and (not length.isdecimal() or int(length) > byte_limit):
@@ -270,6 +328,8 @@ def fetch(url: str, timeout: float, byte_limit: int, check) -> tuple[str, str, s
                         body.extend(tail)
                     if len(body) > byte_limit:
                         raise PublicFetchRejected("size_limit", "Public document exceeds size limit.")
+                    if kind == "application/pdf":
+                        return url, kind, extract_pdf_text(bytes(body))
                     return url, kind, body.decode("utf-8", errors="replace")
                 raw_read += len(chunk)
                 if raw_read > byte_limit:
@@ -330,7 +390,7 @@ def reliability(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower()
     if any(host == publisher or host.endswith("." + publisher) for publisher in _PUBLISHERS):
         return "primary"
-    if any(host.endswith(tld) for tld in _AUTHORITATIVE_TLDS):
+    if any(host.endswith(tld) for tld in _AUTHORITATIVE_TLDS) or _AUTHORITATIVE_HOST_RE.search(host):
         return "primary"
     return "public"
 
@@ -338,19 +398,29 @@ def reliability(url: str) -> str:
 def source_type(url: str) -> str:
     """Classify discovered source origin for Open-Domain Research transparency (Part 5.5)."""
     host = (urlsplit(url).hostname or "").lower()
-    if any(host.endswith(t) for t in (".gov", ".gov.uk", ".gov.au", ".go.th")):
+    if _GOV_HOST_RE.search(host):
         return "government_publication"
-    if any(host.endswith(t) for t in (".edu", ".ac.uk", ".ac.th", ".ac.jp", ".edu.au")):
+    if _EDU_HOST_RE.search(host):
         return "university_publication"
     if any(host == p or host.endswith("." + p) for p in (
         "nature.com", "sciencedirect.com", "springer.com", "mdpi.com", "plos.org", "frontiersin.org",
         "wiley.com", "tandfonline.com", "oup.com", "cambridge.org", "science.org", "pnas.org",
         "ncbi.nlm.nih.gov", "arxiv.org", "biorxiv.org", "ieee.org", "acm.org", "doi.org",
+        "jstage.jst.go.jp", "tci-thaijo.org", "bmj.com", "thelancet.com", "jamanetwork.com", "nejm.org",
+        "rsc.org", "acs.org", "iop.org", "aip.org", "sagepub.com",
     )):
         return "academic_research"
-    if any(host == p or host.endswith("." + p) for p in ("unesco.org", "fao.org", "unep.org", "iucn.org", "ramsar.org", "who.int", "esa.int", "wmo.int", "worldbank.org")):
+    if any(host == p or host.endswith("." + p) for p in (
+        "unesco.org", "fao.org", "unep.org", "iucn.org", "ramsar.org", "who.int", "iarc.who.int", "esa.int", "wmo.int",
+        "oecd.org", "ilo.org", "worldbank.org", "un.org", "undrr.org", "ipcc.ch", "codexalimentarius.org",
+        "efsa.europa.eu", "eea.europa.eu",
+    )):
         return "international_organization"
-    if any(host == p or host.endswith("." + p) for p in ("ietf.org", "rfc-editor.org", "iso.org", "w3.org", "owasp.org", "nist.gov")):
+    if any(host == p or host.endswith("." + p) for p in (
+        "ietf.org", "rfc-editor.org", "iso.org", "iec.ch", "ashrae.org", "astm.org", "nfpa.org", "ansi.org",
+        "acgih.org", "usp.org", "apha.org", "awwa.org", "wef.org", "cen.eu", "bsigroup.com", "din.de",
+        "w3.org", "owasp.org", "nist.gov", "osha.gov",
+    )):
         return "industry_standard"
     if reliability(url) == "primary":
         return "official_documentation"
@@ -479,7 +549,7 @@ def research(provider, queries, policy, deadline, check, diagnostics=None, *, ma
                     full_text = preferred_text if len(preferred_text) >= 250 else all_text
                 safe_title = private_text(title, 180)
                 blocks = [re.sub(r"\s+", " ", ln).strip() for ln in full_text.splitlines() if ln.strip()]
-                extracted_full = private_text(" ".join(blocks), 48000)
+                extracted_full = private_text("\n".join(blocks), 48000)
                 if not useful_source_text(extracted_full) or _INJECTION.search(safe_title):
                     page.outcome = "unusable_text"
                     continue
@@ -488,7 +558,7 @@ def research(provider, queries, policy, deadline, check, diagnostics=None, *, ma
                 if len(topic_stems & doc_stems) < min(minimum_topic_overlap, len(topic_stems)):
                     page.outcome = "off_topic"
                     continue
-                excerpt = select_passage(extracted_full, query_content) if minimum_topic_overlap > 1 else select_passage(extracted_full[:8000], query_content)
+                excerpt = select_passage(extracted_full, query_content, limit=12000)
                 if not useful_source_text(excerpt):
                     page.outcome = "unusable_text"
                     continue

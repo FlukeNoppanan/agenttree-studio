@@ -28,6 +28,16 @@ import { TopBarModelSelector } from "./model-selector"
 import { SettingsHubDialog } from "./settings-hub-dialog"
 import "./tokens.css"
 
+function formatShortChatTime(value: string, locale: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ""
+  const today = new Date()
+  if (date.toDateString() === today.toDateString()) {
+    return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(date)
+  }
+  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(date)
+}
+
 function historyGroup(value: string, today = new Date()) {
   const date = new Date(value)
   const previous = new Date(today)
@@ -40,7 +50,7 @@ function historyGroup(value: string, today = new Date()) {
 }
 
 export function ChatFirstLayout() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { user, can } = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
@@ -277,11 +287,15 @@ export function ChatFirstLayout() {
                           type="button"
                           className="cf-history-item"
                           aria-current={isCurrent ? "page" : undefined}
-                          disabled={!item.available}
-                          title={item.title}
+                          data-unavailable={!item.available ? "true" : undefined}
+                          title={!item.available ? `${item.title} (${t("workspace.readOnlyBadge")})` : item.title}
                           onClick={() => openConversation(item.id)}
                         >
                           <span>{item.title}</span>
+                          <small aria-hidden="true" className="ml-auto shrink-0 text-[10px] font-normal text-muted-foreground">
+                            {!item.available ? `${t("workspace.readOnlyBadge")} · ` : ""}
+                            {formatShortChatTime(item.updated_at, i18n.language)}
+                          </small>
                         </button>
                         <div className="cf-history-menu-wrap">
                           <button

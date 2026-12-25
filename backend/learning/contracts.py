@@ -197,7 +197,7 @@ class LearningPolicy(Contract):
     fetched_documents: int = Field(default=4, ge=1, le=60)
     research_seconds: int = Field(default=25, ge=3, le=600)
     request_seconds: int = Field(default=7, ge=1, le=30)
-    response_bytes: int = Field(default=262144, ge=16384, le=524288)
+    response_bytes: int = Field(default=262144, ge=16384, le=2097152)
     freshness_days: int = Field(default=30, ge=1, le=90)
     max_token_budget: int = Field(default=32000, ge=2000, le=500000)
     max_cost_budget_usd: float = Field(default=0.50, ge=0.0, le=50.0, allow_inf_nan=False)

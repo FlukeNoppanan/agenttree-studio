@@ -101,8 +101,16 @@ export function RunDetailPage() {
         if (!active) return
         setLegacy(stored)
         if (stored && terminal.has(state.status)) {
-          const events = (stored.trace ?? []).map(toLiveEvent)
-          if (events.length) setModel(previous => ({ ...previous, events: events.sort((a,b) => a.sequence - b.sequence) }))
+          const events = (stored.trace ?? []).map(toLiveEvent).sort((a, b) => a.sequence - b.sequence)
+          if (events.length) {
+            const highestSequence = events.reduce((max, item) => Math.max(max, item.sequence), 0)
+            cursor.current = Math.max(cursor.current, highestSequence, events.length)
+            setModel(previous => ({
+              ...previous,
+              events,
+              cursor: Math.max(previous.cursor, highestSequence, events.length),
+            }))
+          }
           else if (state.latest_event_sequence) await loadEvents()
         }
       } catch (caught) {
@@ -203,7 +211,7 @@ export function RunDetailPage() {
     {error ? <Notice tone="error" message={error} onDismiss={() => setError(null)} /> : null}
     <header id="run-overview" className="studio-run-overview tech-section scroll-mt-20">
       <TechnologyArt kind="telemetry" location="run-inspector-summary" className="tech-corner" />
-      <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold uppercase tracking-widest text-primary">{t("consolidation.detail")}</p>{tree && <Button variant="outline" onClick={() => navigate(`/trees/${run.tree_id}/playground?run=${runId}`)}>Playground</Button>}</div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-semibold uppercase tracking-widest text-primary">{t("consolidation.detail")}</p>{tree && <Button variant="outline" onClick={() => navigate(`/trees/${run.tree_id}/playground?run=${runId}`)}>{t("refinement.playground")}</Button>}</div>
       <div className="mt-2 flex flex-wrap items-center gap-3"><h1 className="studio-run-title">{tree?.name ?? run.tree_id}</h1><RunStatusBadge {...run} />{run.status === "completed" && <MotionCheck />}</div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">{t("liveV2.elapsed")}: {elapsed}s</span>

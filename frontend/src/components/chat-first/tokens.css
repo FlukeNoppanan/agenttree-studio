@@ -1504,9 +1504,11 @@ a.cf-setting-line:hover { color: var(--cf-accent); background: var(--cf-wash); }
 .cf-chat .chat-composer[data-dragging="true"] { outline: 2px dashed var(--cf-accent); outline-offset: -3px; background: var(--cf-wash); }
 .cf-chat .chat-composer:focus-within {
   border-color: var(--cf-accent);
-  box-shadow: 0 10px 30px color-mix(in srgb, var(--cf-accent) 14%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cf-accent) 22%, transparent), 0 8px 24px color-mix(in srgb, var(--cf-text) 7%, transparent);
 }
 .cf-chat .chat-composer textarea { font-size: max(16px, 1rem); }
+.cf-chat .chat-composer textarea:focus,
+.cf-chat .chat-composer textarea:focus-visible { outline: none; box-shadow: none; }
 .cf-chat .chat-requirement-card {
   border: 1px solid var(--cf-line);
   border-radius: .85rem;
